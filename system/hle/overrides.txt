@@ -1,0 +1,424 @@
+# SDK functions replaced by host handlers (system/runtime/hle.c), one mangled symbol name per line.
+# translation/lifter emit turns every direct call or tail call to these into mpj_override(c, addr);
+# imports and function pointers reach the same handlers at run time. mpj.exe refuses to start if a name here
+# has no handler. After editing: python -m translation.lifter emit ... then ninja (only callers recompile).
+
+# nn::lm (log manager service): logging goes to run/guest_debug.log instead of a system service
+_ZN2nn2lm10InitializeEv
+
+# SDK start-up (nninitInitializeSdkModule): service initialisers, logged no-ops for now (M4). Real behaviour
+# arrives with the milestone that needs the service (fs/time: M6, oe: applet state).
+_ZN2nn2oe10InitializeEv
+_ZN2nn3aoc10InitializeEv
+_ZN2nn3err26InitializeContextWriterApiEv
+_ZN2nn2fs24InitializeForApplicationEv
+_ZN2nn4pctl10InitializeEv
+nntimeStartup
+
+# nn::fs: access logging is a debug feature (asks fsp-srv for its setting) -> always off
+_ZN2nn2fs6detail18IsEnabledAccessLogEj
+
+# nn::crypto: random bytes come from the csrng service -> Windows BCryptGenRandom
+_ZN2nn6crypto36GenerateCryptographicallyRandomBytesEPvm
+
+# nn::oe (applet / operation environment): CPU boost has no meaning on a PC -> no-op
+_ZN2nn2oe15SetCpuBoostModeENS0_12CpuBoostModeE
+
+# nn::os fibers (M7a): the register switch swaps stacks by hand; host handler on Win32 fibers (system/runtime/fiber.c)
+_ZN2nn2os6detail20DispatchFiberContextEPPNS1_22FiberContextForHorizonES4_
+
+# nn::hid (M8, input/hid.c): what the SDK's own (lifted) vibration classes and helpers call inside the sdk; main's
+# nn::hid imports reach the same handlers by name
+_ZN2nn3hid24GetSupportedNpadStyleSetEv
+_ZN2nn3hid18GetNpadJoyHoldTypeEv
+_ZN2nn3hid6detail18SendVibrationValueERKNS0_21VibrationDeviceHandleERKNS0_14VibrationValueE
+_ZN2nn3hid6detail19SendVibrationValuesEPKNS0_21VibrationDeviceHandleEPKNS0_14VibrationValueEi
+_ZN2nn3hid6detail21EnqueueVibrationValueERKNS0_21VibrationDeviceHandleERKNS0_14VibrationValueE
+_ZN2nn3hid6detail28FlushEnqueuedVibrationValuesEv
+_ZN2nn3hid6detail23GetActualVibrationValueEPNS0_14VibrationValueERKNS0_21VibrationDeviceHandleE
+_ZN2nn3hid6detail25InitializeVibrationDeviceERKNS0_21VibrationDeviceHandleE
+_ZN2nn3hid6detail24IsVibrationDeviceMountedEPbRKNS0_21VibrationDeviceHandleE
+_ZN2nn3hid6detail22GetVibrationDeviceInfoEPNS0_19VibrationDeviceInfoERKNS0_21VibrationDeviceHandleE
+_ZN2nn3hid6detail20IsVibrationPermittedEPb
+_ZN2nn3hid6detail15PermitVibrationEb
+_ZN2nn3hid6detail27BeginPermitVibrationSessionEv
+_ZN2nn3hid6detail25EndPermitVibrationSessionEv
+
+# nn::ngc profanity filter (M8b, hle_misc.c): no ngc:u service
+_ZN2nn3ngc15ProfanityFilter10InitializeEPvmb
+_ZN2nn3ngc15ProfanityFilter8FinalizeEv
+_ZN2nn3ngc15ProfanityFilter10InitializeEPvm
+_ZN2nn3ngc15ProfanityFilter24MaskProfanityWordsInTextEPiPcj
+_ZN2nn3ngc15ProfanityFilter24MaskProfanityWordsInTextEPiPDsj
+_ZN2nn3ngc15ProfanityFilter24MaskProfanityWordsInTextEPiPtj
+_ZN2nn3ngc15ProfanityFilter19CheckProfanityWordsEPjjPPKcm
+_ZN2nn3ngc15ProfanityFilter19CheckProfanityWordsEPjjPPKDsm
+_ZN2nn3ngc15ProfanityFilter19CheckProfanityWordsEPjjPPKtm
+
+# nn::pl shared fonts (M7c2, hle_pl.c): Windows stand-in fonts, no pl:u service
+_ZN2nn2pl21RequestSharedFontLoadENS0_14SharedFontTypeE
+_ZN2nn2pl22GetSharedFontLoadStateENS0_14SharedFontTypeE
+_ZN2nn2pl20GetSharedFontAddressENS0_14SharedFontTypeE
+_ZN2nn2pl17GetSharedFontSizeENS0_14SharedFontTypeE
+
+# nn::friends (hle_misc.c): invitations come through nn::am, not set up here -> none
+_ZN2nn7friends38TryPopFriendInvitationNotificationInfoEPNS_7account3UidEPmPvm
+_ZN2nn3hid24ShowControllerStrapGuideEv
+
+# C++ exceptions (M7d, eh/nncxxrt.c + eh/nnunwind.c): the whole family is host code, so no exception object passes
+# between the lifted libc++abi and the host runtime
+__cxa_allocate_exception
+__cxa_free_exception
+__cxa_allocate_dependent_exception
+__cxa_free_dependent_exception
+__cxa_throw
+__cxa_rethrow
+__cxa_begin_catch
+__cxa_end_catch
+__cxa_get_exception_ptr
+__cxa_current_exception_type
+__cxa_uncaught_exceptions
+__cxa_uncaught_exception
+__cxa_increment_exception_refcount
+__cxa_decrement_exception_refcount
+__cxa_current_primary_exception
+__cxa_rethrow_primary_exception
+_Unwind_RaiseException
+_Unwind_Resume_or_Rethrow
+_Unwind_Resume
+_Unwind_DeleteException
+__gxx_personality_v0
+_ZSt9terminatev
+
+# movie:: player on Media Foundation (M9, hle_movie.c): Extractor / Decoder methods (direct calls inside subsdk0 too,
+# e.g. the deleting destructors), and nn::diag aborts (AbortImpl calls VAbortImpl directly)
+_ZN5movie9ExtractorC1ENS_13ContainerTypeE
+_ZN5movie9ExtractorC2ENS_13ContainerTypeE
+_ZN5movie9ExtractorC1ENS_13ContainerTypeENS_9CacheSizeE
+_ZN5movie9ExtractorC2ENS_13ContainerTypeENS_9CacheSizeE
+_ZN5movie9Extractor4InitENS_13ContainerTypeENS_9CacheSizeE
+_ZN5movie9ExtractorD1Ev
+_ZN5movie9ExtractorD2Ev
+_ZN5movie9Extractor13SetDataSourceEPKc
+_ZN5movie9Extractor13SetDataSourceEPNS_18ClientStreamReaderEPKc
+_ZN5movie9Extractor13SetDataSourceEPKvi
+_ZN5movie9Extractor13GetTrackCountEPi
+_ZN5movie9Extractor21GetTrackConfigurationEiPNS_9MediaDataE
+_ZN5movie9Extractor11SelectTrackEi
+_ZN5movie9Extractor13UnselectTrackEi
+_ZN5movie9Extractor6SeekToEl
+_ZN5movie9Extractor7AdvanceEv
+_ZN5movie9Extractor4ReadEPNS_6BufferE
+_ZN5movie9Extractor29GetTrackIndexForAvailableDataEPm
+_ZN5movie9Extractor13GetSampleTimeEPl
+_ZN5movie9Extractor17GetSampleMetaDataEPNS_9MediaDataE
+_ZN5movie9Extractor16GetBufferedRangeEPlS1_
+_ZN5movie7DecoderC1ENS_11DecoderTypeENS_19DecoderOutputFormatENS_11DecoderModeEi
+_ZN5movie7DecoderC2ENS_11DecoderTypeENS_19DecoderOutputFormatENS_11DecoderModeEi
+_ZN5movie7DecoderD1Ev
+_ZN5movie7DecoderD2Ev
+_ZN5movie7Decoder9ConfigureEPNS_9MediaDataE
+_ZN5movie7Decoder20RegisterClientEventsEPNS_13DecoderEventsE
+_ZN5movie7Decoder5StartEv
+_ZN5movie7Decoder4StopEv
+_ZN5movie7Decoder5ResetEv
+_ZN5movie7Decoder5FlushEv
+_ZN5movie7Decoder24SendInputBufferForDecodeEiiilj
+_ZN5movie7Decoder24ReleaseOutputBufferIndexEi
+_ZN5movie7Decoder15GetOutputFormatEPNS_9MediaDataE
+_ZN5movie7Decoder24AcquireOutputBufferIndexEPiPlPjS1_
+_ZN5movie7Decoder19GetOutputBufferSizeEPiS1_
+_ZN5movie7Decoder15GetOutputBufferEiPNS_6BufferE
+_ZN5movie7Decoder23AcquireInputBufferIndexEPiS1_
+_ZN5movie7Decoder14GetInputBufferEiPNS_6BufferE
+_ZN5movie7Decoder12GetLastErrorEv
+_ZN5movie7Decoder15GetOutputBufferEiPNS_6BufferEPNS_9MediaDataE
+_ZN5movie7Decoder21GetOutputBufferFormatEiPNS_9MediaDataE
+_ZN2nn4diag6detail10VAbortImplEPKcS3_S3_iPKNS_6ResultEPKNS_2os17UserExceptionInfoES3_RSt9__va_list
+
+# diagnostic watch (hle_watch.c, MPJ_WATCH=1 logs; otherwise a plain pass-through): account entry and save data
+h:717991af742f6d60
+h:9f752a5375e125c5
+_ZNK2nn5bezel13AccountModule14IsAccountValidERKNS_7account3UidE
+_ZN2nn5bezel13AccountModule11OpenAccountERKNS_7account3UidE
+h:e660bc99d280d50b
+h:b0853c0de5b07b68
+h:cb470bf257e92103
+# diagnostic watch: VibrationNode / Connection lifetime (rumble crash, NOTES 2026-11-23)
+_ZN2nn3hid13VibrationNodeC2Ev
+_ZN2nn3hid13VibrationNodeD2Ev
+_ZN2nn3hid13VibrationNodeD1Ev
+_ZN2nn3hid13VibrationNodeD0Ev
+_ZN2nn3hid23VibrationNodeConnection7ConnectEPNS0_13VibrationNodeES3_
+_ZN2nn3hid23VibrationNodeConnection10DisconnectEv
+_ZN2nn3hid23VibrationNodeConnectionD2Ev
+
+# nn::swkbd software keyboard (hle_swkbd.c): a Windows text box; the applet path (nn::applet / nn::am) is not set up
+_ZN2nn5swkbd12ShowKeyboardEPNS0_6StringERKNS0_15ShowKeyboardArgE
+_ZN2nn5swkbd12ShowKeyboardEPNS0_6StringERKNS0_15ShowKeyboardArgENS0_7TriggerE
+
+# nn::ldn local wireless (hle_ldn.c): logging stand-in, M10 C2 step 4; the ldn:u service is not set up
+_ZN2nn3ldn10InitializeEv
+_ZN2nn3ldn8FinalizeEv
+_ZN2nn3ldn8GetStateEv
+_ZN2nn3ldn22AttachStateChangeEventEPNS_2os15SystemEventTypeE
+_ZN2nn3ldn19GetDisconnectReasonEv
+_ZN2nn3ldn15OpenAccessPointEv
+_ZN2nn3ldn16CloseAccessPointEv
+_ZN2nn3ldn13CreateNetworkERKNS0_13NetworkConfigERKNS0_14SecurityConfigERKNS0_10UserConfigE
+_ZN2nn3ldn20CreateNetworkPrivateERKNS0_13NetworkConfigERKNS0_14SecurityConfigERKNS0_17SecurityParameterERKNS0_10UserConfigEiPKNS0_12AddressEntryE
+_ZN2nn3ldn14DestroyNetworkEv
+_ZN2nn3ldn16SetAdvertiseDataEPKvm
+_ZN2nn3ldn22SetStationAcceptPolicyENS0_12AcceptPolicyE
+_ZN2nn3ldn20AddAcceptFilterEntryENS0_10MacAddressE
+_ZN2nn3ldn20AddAcceptFilterEntryERKNS0_8NodeInfoE
+_ZN2nn3ldn6RejectENS0_11Ipv4AddressE
+_ZN2nn3ldn11OpenStationEv
+_ZN2nn3ldn12CloseStationEv
+_ZN2nn3ldn4ScanEPNS0_11NetworkInfoEPiiRKNS0_10ScanFilterEi
+_ZN2nn3ldn11ScanPrivateEPNS0_11NetworkInfoEPiiRKNS0_10ScanFilterEi
+_ZN2nn3ldn7ConnectERKNS0_11NetworkInfoERKNS0_14SecurityConfigERKNS0_10UserConfigEiNS0_13ConnectOptionE
+_ZN2nn3ldn7ConnectERKNS0_11NetworkInfoERKNS0_14SecurityConfigERKNS0_10UserConfigEi
+_ZN2nn3ldn14ConnectPrivateERKNS0_13NetworkConfigERKNS0_14SecurityConfigERKNS0_17SecurityParameterERKNS0_10UserConfigEiNS0_13ConnectOptionE
+_ZN2nn3ldn10DisconnectEv
+_ZN2nn3ldn14GetNetworkInfoEPNS0_11NetworkInfoE
+_ZN2nn3ldn14GetIpv4AddressEPNS0_11Ipv4AddressEPNS0_10SubnetMaskE
+_ZN2nn3ldn20GetSecurityParameterEPNS0_17SecurityParameterE
+
+# online research step 2 (hle_nettrace.c): trace of the engine's network module, the lifted functions run unchanged; main only (the menu module defines inline copies)
+@main h:4481593944460ea4
+@main h:9a7cbf65a0e3d034
+@main h:4ca2049ddf16319d
+@main h:cbc7a0296523e35f
+@main h:738213d3ed2684c2
+@main h:33872a753d3eddc4
+@main h:8a7979c0d92991c0
+@main h:bf8bc4387b2e2fbe
+@main h:bae3e17a9a991d35
+@main h:0ce8ef9a3eee97c5
+@main h:f5fe70dcb5aa0200
+@main h:3cb2e2c459f5bbc9
+@main h:2b44a0c4500e7597
+@main h:7ab08caf0ddfb0f1
+@main h:05cbb18be9dc84f7
+@main h:95c7f49e8baf4e32
+@main h:be9fdea23aad7ed1
+@main h:fc9c2f806a8f1f3d
+@main h:9c9438bfb3de6857
+@main h:4f0a5343f82f52dc
+@main h:65028a464c8a056d
+@main h:ca86d5c73011821b
+@main h:2713974f2abdb49e
+@main h:bb84215687ff446b
+@main h:2f4fd65004363d07
+@main h:220bb8b7b0206e61
+@main h:050a89883acd9555
+@main h:0d1dc77f203327ce
+@main h:8513da8f228e4435
+@main h:ab2ca072efb7d1ed
+@main h:c744c5e40a466877
+@main h:d328b9d6657c6e2b
+@main h:157dc1c6a87fa0ed
+@main h:2aeb3811036b169f
+@main h:a5e5934fe38a27f3
+@main h:b955f3011d21f9ef
+@main h:6526ec3de3f00cf2
+@main h:0df2c0fad7bf6b36
+@main h:b6b209a939c01f90
+@main h:60e3deab03c8373c
+@main h:e3353d8ba7d2100f
+@main h:b1e5eea22d7e33c1
+@main h:cdc8072615f3c58d
+@main h:bc90b5260c3ba69b
+@main h:7ee75ecefd3d322c
+@main h:731fceb0e1a1e7ad
+@main h:a7c0ed56bf83c7e4
+@main h:c3ca2bdc1cb7c550
+@main h:76bab52a9131683a
+@main h:d8159c949af6dbe5
+@main h:a4d5677d48693bb4
+@main h:8d11266594d27f66
+@main h:765b2e5ef13908a1
+@main h:fcef0accd9fbdcf9
+@main h:b48528f5d32d15a5
+@main h:00bb916c531eb6f5
+@main h:7ad724e1628a60e4
+@main h:53866018e73cbc35
+@main h:187e5023f34107e7
+@main h:6437dfacdcf8bcda
+@main h:b7970073b3b8afa7
+@main h:1d4a1c3ccf6adb60
+@main h:1bdc67369edb7509
+@main h:18f871b0ffb6c1e9
+@main h:7886024460e46de8
+@main h:9c733f59591e687a
+@main h:471773390ccacda9
+@main h:615362899c74d024
+@main h:97bc19b66a28ae00
+@main h:7817364f7c1ffbc5
+@main h:3c1f01e41d662f7c
+@main h:d627040d8ffc1a51
+@main h:24eb924df4859c8b
+# online research step 3: nn::bezel::NetworkModule / the game's network layer, main only
+@main h:71a99d8c8871d15e
+@main h:4fe5c07121a87fbb
+@main h:2d819ea458afe59d
+@main h:52ebd1e007b7e53d
+@main h:c20fdf31d9225610
+@main h:faed8b197bf00a80
+@main h:233b6c900939ff21
+@main h:1f82c7e5468bee24
+@main h:ce43d20a41aace09
+@main h:8feeb13378e27f32
+@main h:a5912f20ee8e8f4e
+@main h:1c9c1edbfa7ba7e8
+@main h:78424f1288fa8854
+@main h:9ef158b45e1f73a4
+@main h:e52268e47811ccc7
+@main h:897d0c0831803ffa
+@main _ZN2nn5bezel13NetworkModule26SetErrorAutoDisplayEnabledEb
+@main _ZN2nn5bezel13NetworkModule39EnsureNetworkServiceAccountIdTokenAsyncERKNS_7account10UserHandleERKNS0_10WeakHandleINS0_16IMessageListenerEEE
+@main _ZNK2nn5bezel13NetworkModule15IsErrorHandlingEv
+
+# online approach (a) step 2 (hle_nettrace.c): unnamed NPLN client functions, by address in main; valid for game v2.2.0 only
+f:05303f6172b9c935
+f:4b4312b8f17a5836
+f:2b2d4eb8ca284df2
+f:a16ddd0a3a4d0d50
+f:5b1d4a229a72cd63
+f:6f78866a36044121
+f:5d1f74225fa6faad
+f:bd7a3029096f8c31
+f:1997c1be8b722507
+f:86c73b9eb1834c0e
+f:bcd038b3feccda0a
+f:8e8c78b4a0d610fc
+f:c89bfc6abb20e577
+f:eb594bc75b976f2f
+f:532163cab3ec8002
+f:c880a26b1c662bcc/4
+f:60e2e330c1fb292b
+f:fbe61dd13734d4ca
+f:e793626eb46b4571
+f:dd8752b0bb97b7fd
+f:bcb674a17ed1e3c3
+f:ba4baae339ea2b96
+f:8fe89d4b3b90d5b0
+f:e54759be3209d2d3
+f:912300ead7b36dfa
+f:9fd77aba037a5985
+f:ae141327779b3248/2
+f:76ebdc0451f2114e
+f:85873739108dc7c2
+f:6a6dbcd4be5be818
+f:9943dd150e05e667
+f:30c8c552b1c9ad33
+f:10df4893bbfc58fc
+# Pia track step 1: Pia instance creation chain (v2.2.0)
+f:9c1ab797f23143b8
+f:256bbc1785ff51e4
+f:df40caefa1c7305d
+f:d2a558f26e810758
+f:3ecc69bcb1e78692
+f:b03fd473df3842e4
+f:8210a3c3c44c9646
+f:1411f6ceb368d3ee
+f:811475e07f4dc340
+f:9dc2504ce88ff9a3
+f:8b42a1538c5153a4
+f:9f4c35f33e9d3079
+f:219dfc7bfcb98701
+f:965bd26600e83401
+f:851a46e005fccb4e
+f:c480908ebbf8961f
+f:e5e27d9cb4390c8a
+f:0bc8a75af0eddf52
+f:f22a67ece1919ae1
+f:dfbe15d91b9eac63
+f:c5b46c65ffc73e01
+@main h:11cc0894a72996b7
+# nn::settings language codes without the "set" service (hle_misc.c)
+_ZN2nn8settings6detail16MakeLanguageCodeEPNS0_12LanguageCodeENS0_8LanguageE
+f:92c0dc9ec4bac7fe
+f:0643ce6481e22b55
+f:ecdb799d5e847dc2
+f:7702022b81fbb577
+f:2e2ec78c9c46e5c4
+f:ddfcb9680f5a79bd
+f:52b4f9d4db0e84cc
+f:db53c655861d51c7
+f:a6fb0da06fd0c509
+f:555ad94ae1e70f5e
+f:705e4f7838cd237c
+f:650b1881ac815b13
+f:669f90e395d7a097
+f:fc1d01774320bb99
+f:a0b1f074614a4b28
+f:78fc4e376b77f5f1
+# Pia NplndService slots 21 / 10 / 11 / 12 (the engine connect job's connect step); answered locally under MPJ_PIA_LOCAL (hle_nettrace.c)
+f:c55735cd00017ce2
+f:20103692a80f4eff
+f:3e2db72fe61350f7
+f:45ff9b33a77624cd
+# Pia LdnProtocol: socket open (f:bdfb6e0a0ba036aa), slots 17 / 19 / 73 that close it (trace, UDP step)
+f:bdfb6e0a0ba036aa
+f:b187a4c009fdaad3
+f:3d86541a56e182e3
+f:d47edd53a76770cf
+# Pia LdnProtocol slots 18 / 22 / 39 / 108 (GetNetworkInfo users; trace)
+f:c134b0681d79b7c1
+f:c28324986f1c8124
+f:9650895327f7058c
+f:af8429dda06806bc
+# Pia NetEventJob start / NetEventCheckBackgroundJob step / NetProtocol slot 98 (trace)
+f:81fcbda9b3a10355
+f:63c87c1b6cb19d3d
+f:ce138331cb80a5d1
+# Pia NetBackgroundProcessJob::WaitConnected step (trace)
+f:825a4c476934ee0b
+# Pia NetCreateNetworkJob::WaitCreateNetwork step / next (trace)
+f:3313e9732654745d
+f:ceaa770b113f21de
+f:35028511b769bf83
+f:6f1067c8f1291827
+f:276cfc11dfbd3e02
+# A' step 2: NPLN gamesync client operations (no-op on the stand-in client under MPJ_PIA_LOCAL)
+f:abcf1fb81bd854ff
+f:23341106d899d10e
+f:3e3326c91cfda491
+f:009d8d1fbf9d661b
+f:a9c3f4224a45a7a9
+f:0e552606e994833e
+f:94dab6d6b2fb3548
+f:b32635a32276da0a
+f:1e3eed3d04c1b6e8
+f:4d7ed1f97f5a1d02
+f:306accbe89eced0c
+f:1ae05ae4b4b1e6d3
+f:64ae2a13295ef556
+f:a2528176ae4cf0d4
+f:1859563ab828e954
+f:6e6a66514d6de770
+f:7457f1f2dd1cb204
+f:18783a0c9435dd0a
+f:bfeaa22e77e03db4
+f:a00453dd0a20ad75
+f:ad3220780ec4b9ed
+f:251f411802c6c49d
+f:2e7c529d4c4c1449
+f:9a869cf03b7f6abf
+
+# M11 performance pass (hle_libc.c): the C library string / memory functions on the host (only the sdk defines them)
+memcpy
+memmove
+memset
+memcmp
+bcmp
+memchr
+strlen
+strnlen
+strcmp
+strncmp
+strchr
+strcpy
+strncpy

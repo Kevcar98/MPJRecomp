@@ -1,0 +1,25 @@
+# This PC's paths (as tools/localpaths.py): -D<var>, else the environment (MPJ_WORK, MPJ_TOOLS), else
+# mpj_paths.ini at the repo root (untracked, one per PC). No path is built into the build files.
+#   mpj_path(<var> <key>)  sets <var> (MPJ_WORK / MPJ_TOOLS ...) when not set yet; empty when nobody set it.
+set(MPJ_PATHS_INI "${CMAKE_CURRENT_LIST_DIR}/../mpj_paths.ini")
+
+function(mpj_path var key)
+  if(${var})
+    return()
+  endif()
+  string(TOUPPER "MPJ_${key}" env)
+  if(DEFINED ENV{${env}})
+    file(TO_CMAKE_PATH "$ENV{${env}}" v)
+    set(${var} "${v}" PARENT_SCOPE)
+    return()
+  endif()
+  if(EXISTS "${MPJ_PATHS_INI}")
+    file(STRINGS "${MPJ_PATHS_INI}" lines REGEX "^[ \t]*${key}[ \t]*=")
+    foreach(l IN LISTS lines)
+      string(REGEX REPLACE "^[ \t]*${key}[ \t]*=[ \t]*(.*[^ \t])[ \t]*$" "\\1" v "${l}")
+      file(TO_CMAKE_PATH "${v}" v)
+      set(${var} "${v}" PARENT_SCOPE)
+      return()
+    endforeach()
+  endif()
+endfunction()

@@ -1,0 +1,122 @@
+# ---------------------------------------------------------------
+# Game dump — must never enter the repo (it lives outside it; mpj_paths.ini says where)
+# ---------------------------------------------------------------
+exefs/
+romfs/
+**/exefs/
+**/romfs/
+MPJ/
+RECOMP/
+dump/
+dumps/
+
+# Switch executable / container formats
+*.nso
+*.nro
+*.nrr
+*.nca
+*.nsp
+*.nsz
+*.xci
+*.xcz
+*.npdm
+*.kip
+*.ncz
+*.tik
+*.cert
+main
+rtld
+sdk
+subsdk*
+
+# ---------------------------------------------------------------
+# Keys and firmware
+# ---------------------------------------------------------------
+*.keys
+prod.keys
+title.keys
+dev.keys
+keys.txt
+firmware/
+Firmware/
+*.bin
+BOOT0
+BOOT1
+PRODINFO*
+*.ini.keys
+
+# ---------------------------------------------------------------
+# Generated / translated output
+# ---------------------------------------------------------------
+generated/
+gen/
+out/
+output/
+translated/
+recompiled/
+*.recomp.c
+*.recomp.cpp
+*.recomp.h
+func_*.c
+extracted/
+assets/
+analysis_out/
+*.disasm
+*.idb
+*.i64
+*.gpr
+*.rep/
+
+# ---------------------------------------------------------------
+# Build folders and tooling
+# ---------------------------------------------------------------
+build/
+build-*/
+cmake-build-*/
+_build/
+bin/
+obj/
+x64/
+Debug/
+Release/
+RelWithDebInfo/
+.vs/
+*.obj
+*.o
+*.lib
+*.a
+*.pdb
+*.ilk
+*.exe
+*.dll
+*.exp
+CMakeCache.txt
+CMakeFiles/
+CMakeUserPresets.json
+compile_commands.json
+.cache/
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Shader caches, saves, logs from running the port
+shadercache/
+*.spv
+saves/
+*.log
+
+# ---------------------------------------------------------------
+# Editor / OS
+# ---------------------------------------------------------------
+.vscode/
+.idea/
+*.swp
+Thumbs.db
+.DS_Store
+
+# Local Claude settings (personal overrides)
+.claude/settings.local.json
+
+# this PC's own paths (dump, work, tools): tools/localpaths.py, cmake/mpj_paths.cmake
+mpj_paths.ini

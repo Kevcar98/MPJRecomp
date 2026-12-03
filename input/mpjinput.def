@@ -1,0 +1,30 @@
+; mpjinput.dll exports (M10 A1): the layer's entry points, the test hooks, and what the PC menu (graphics/wt/pcmenu.c, in
+; mpjgfx.dll) reads through graphics/compat/stubs.c: the menu's input and controllers.ini's settings.
+EXPORTS
+    mpjinput_init
+    mpj_input_handler
+    mpj_hid_fake DATA
+    mpj_hid_fake_state DATA
+    nnhid_menu_read
+    nnhid_menu_key
+    nnhid_menu_pad
+    nnhid_menu_pad_player
+    nnpad_mouse_cfg
+    nnpad_prompts_setting
+    nnpad_prompts_set
+    nnpad_menu_swap_setting
+    nnpad_menu_swap_set
+    nnpad_menu_swapped
+    nnpad_layout_setting
+    nnpad_layout_set
+    nnpad_button_prompts
+    nnpad_prompts_by_letter
+    nnpad_bind_get
+    nnpad_bind_set
+    nnpad_kb_vk
+    nnpad_dev_list
+    nnpad_slot_setting
+    nnpad_slot_set
+    nnpad_kb_setting
+    nnpad_kb_set
+    mpjinput_motion_set
