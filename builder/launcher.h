@@ -20,15 +20,53 @@ int ini_get(const wchar_t *path, const char *key, char *out, int n);
 int ini_set(const wchar_t *path, const char *key, const char *value, const char *after);
 void launcher_ini_path(wchar_t *out);                   /* <data>\launcher.ini: the launcher's own choices */
 
+enum { P_SETUP, P_HOME, P_ONLINE, P_SETTINGS };
+
+/* Logs for bug reports (launcher_logs.c) */
+void logs_rotate(void);                                 /* <work>\run -> run_previous, before a start */
+HANDLE logs_console_file(void);                         /* <work>\run\console.log, inheritable: the game's stdout / stderr */
+void logs_build_open(void);                             /* <data>\build.log: the build's whole output */
+void logs_build_line(const wchar_t *s);
+void logs_build_close(void);
+int logs_save_zip(wchar_t *out, int n);                 /* the zip on the Desktop; 1 = made */
+void logs_save_and_show(HWND owner);
+void logs_offer_after_crash(DWORD code);         /* the window's pages */
+
 /* Settings page (launcher_settings.c); ids from ID_SETTINGS_FIRST */
 #define ID_SETTINGS_FIRST 400
-#define ID_SETTINGS_BACK (ID_SETTINGS_FIRST + 102)      /* handled by the window: back to the main page */
 void settings_create(void);
 void settings_show(int on);
 int settings_command(WPARAM wp, LPARAM lp);             /* 1 = handled */
-void settings_notify(NMHDR *n);
-int settings_is_label(HWND w);
-HBRUSH settings_label_brush(void);                      /* their background */
+
+/* The look (launcher_ui.c): Windows 11 style, dark or light as Windows says */
+typedef struct {
+    COLORREF bg, side, card, card_line, text, text2, text3, btn, btn_hot, btn_down, btn_line, input, input_line,
+             nav_sel, nav_hot, danger, good, track, accent, accent_hot, accent_down, on_accent;
+} UiColors;
+extern UiColors g_c;
+extern HFONT g_f_body, g_f_small, g_f_semi, g_f_h2, g_f_title, g_f_play;
+enum { UI_PRIMARY, UI_SECONDARY, UI_NAV, UI_SEGMENT, UI_TOGGLE, UI_PLAY, UI_LINK, UI_SHIELD };   /* button kinds */
+enum { UI_PAGE, UI_CARD, UI_SIDE };                     /* what a control sits on */
+enum { UI_TEXT, UI_TEXT2, UI_TEXT3, UI_DANGER, UI_GOOD, UI_ACCENT };   /* label colours */
+void ui_init(void);                                     /* before the window: GDI+, colours, fonts */
+int ui_dark(void);
+void ui_window_frame(HWND top);
+void ui_round(HDC dc, RECT r, int radius, COLORREF fill, COLORREF border);
+HWND ui_button(const wchar_t *text, int kind, int x, int y, int w, int h, int id, int region);
+int ui_on(HWND b);                                      /* toggles, segments, nav: chosen */
+void ui_set_on(HWND b, int on);
+HWND ui_label(const wchar_t *text, HFONT f, int colour, int x, int y, int w, int h, int region, DWORD style);
+void ui_set_colour(HWND l, int colour);
+HWND ui_input(int x, int y, int w, int h, int id, int region, DWORD style);
+HWND ui_combo(int x, int y, int w, int id, int region);
+HWND ui_progress(int x, int y, int w, int region);
+int ui_card(int page, int x, int y, int w, int h);      /* a card drawn behind the page's controls; its number */
+void ui_card_page(int card, int page);                  /* moved to another page (-1: none) */
+void ui_draw_item(const DRAWITEMSTRUCT *d);
+LRESULT ui_ctlcolor(UINT m, HDC dc, HWND w);
+void ui_paint(HWND h, HDC dc, int page, int sidebar_w);
+void ui_input_focus(HWND e);
+void ui_theme_changed(HWND top);
 
 /* Updates (launcher_update.c). Messages to g_main: */
 #define WM_UPDATE_INFO (WM_APP + 10)                    /* the check's answer, wParam: 1 = a newer release (g_update),

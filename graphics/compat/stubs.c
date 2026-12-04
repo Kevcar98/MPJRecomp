@@ -74,7 +74,19 @@ FWD(const char *, nnpad_slot_setting, (int p), (p), return "auto")
 FWD(int, nnpad_slot_set, (int p, const char *val), (p, val), return 0)
 FWD(const char *, nnpad_kb_setting, (void), (), return "auto")
 FWD(int, nnpad_kb_set, (const char *val), (val), return 0)
+/* 2026-12-04: the Controls page's Input row and the Keyboard page */
+FWD(const char *, nnpad_input_setting, (void), (), return "both")
+FWD(int, nnpad_input_set, (const char *val), (val), return 0)
+FWD(int, nnpad_kb_key_set, (int idx, int vk), (idx, vk), return 0)
+FWD(int, nnpad_kb_defaults, (void), (), return 0)
+FWD(int, nnpad_kb_motion_defaults, (void), (), return 0)      /* [mpj] 2026-12-04: Button bindings, Motion */
+FWD(int, nnpad_motion_swing_pad, (void), (), return -1)
+FWD(int, nnpad_motion_swing_pad_set, (int bit), (bit), return 0)
+FWD(int, nnpad_kb_key_name, (int v, char *out, int n), (v, out, n), { if (n > 0) out[0] = 0; return 0; })
+FWD(const char *, nnpad_kb_opt, (const char *key), (key), return "")
+FWD(int, nnpad_kb_opt_set, (const char *key, const char *val), (key, val), return 0)
 FWD(int, mpjinput_motion_set, (const char *val), (val), return 0)      /* M11: the Motion controls row (input/motion.c) */
+FWD(int, mpjinput_motion_scale_set, (const char *key, const char *val), (key, val), return 0)      /* the motion sensitivity / swing rows */
 /* input/hid.c asks the menu at every pad read (pcmenu.c) */
 int pcmenu_gate(uint32_t id, uint64_t buttons);
 __declspec(dllexport) int mpj_pcmenu_gate(uint32_t id, uint64_t buttons) {

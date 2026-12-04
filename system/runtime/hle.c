@@ -190,6 +190,8 @@ static void name_key(const char *name, char out[24]) {
     snprintf(out, 24, "h:%016llx", (unsigned long long)h);
 }
 
+void mpj_name_key(const char *name, char out[24]) { name_key(name, out); }
+
 HleFn mpj_hle_find(const char *name) {
     for (int i = 0; i < n_dyn_names; i++)
         if (!strcmp(dyn_names[i].name, name)) return dyn_names[i].fn;

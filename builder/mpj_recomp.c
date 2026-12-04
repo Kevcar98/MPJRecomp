@@ -73,14 +73,14 @@ static int start(const wchar_t *exe, const wchar_t *cmd, HANDLE job, STARTUPINFO
     return 1;
 }
 
-/* runs exe with cmd, std handles passed on; returns its exit code */
-static int run(const wchar_t *exe, const wchar_t *cmd) {
+/* runs exe with cmd, its output to out / err (NULL: ours passed on); returns its exit code */
+static int run_to(const wchar_t *exe, const wchar_t *cmd, HANDLE o, HANDLE e) {
     HANDLE job = kill_on_close_job();
     STARTUPINFOW si = {sizeof si};
     si.dwFlags = STARTF_USESTDHANDLES;
     si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
-    si.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE);
-    si.hStdError = GetStdHandle(STD_ERROR_HANDLE);
+    si.hStdOutput = o ? o : GetStdHandle(STD_OUTPUT_HANDLE);
+    si.hStdError = e ? e : GetStdHandle(STD_ERROR_HANDLE);
     PROCESS_INFORMATION pi;
     if (!start(exe, cmd, job, &si, &pi)) {
         char m[200];
@@ -94,6 +94,7 @@ static int run(const wchar_t *exe, const wchar_t *cmd) {
     CloseHandle(pi.hProcess);
     return (int)code;
 }
+static int run(const wchar_t *exe, const wchar_t *cmd) { return run_to(exe, cmd, NULL, NULL); }
 
 static wchar_t *join(const wchar_t *a, const wchar_t *b, const wchar_t *c) {
     size_t len = wcslen(a) + wcslen(b) + wcslen(c) + 16;
@@ -120,6 +121,30 @@ static int prepare(const wchar_t *rest) {
     return cmd ? run(py, cmd) : 1;
 }
 
+/* Online play (the launcher's "Online play" choice, launcher.ini online = 0 / lan; "1" from the first version = lan): the
+ * game sees a network (MPJ_NIFM_FAKE) and links with the other PCs over UDP (MPJ_PIA_LOCAL: rooms over the link; as
+ * tools/play_online.ps1). LAN: the home network, or a virtual LAN (Radmin VPN, ZeroTier); the room search goes out on
+ * every network adapter, so no address is needed; MPJ_LDN_PEERS (the optional host's address box) where it still does
+ * not reach. No Nintendo server is involved. */
+static int online_lan(void) {
+    wchar_t ini[MAX_PATH];
+    char v[16];
+    launcher_ini_path(ini);
+    return ini_get(ini, "online", v, sizeof v) && (!strcmp(v, "lan") || !strcmp(v, "1"));
+}
+static void online_env(void) {
+    wchar_t ini[MAX_PATH], wp[256];
+    char peers[256];
+    launcher_ini_path(ini);
+    if (!online_lan()) return;
+    SetEnvironmentVariableW(L"MPJ_NIFM_FAKE", L"1");
+    SetEnvironmentVariableW(L"MPJ_PIA_LOCAL", L"1");     /* the game's rooms made locally over the link, not by its server */
+    if (ini_get(ini, "online_peers", peers, sizeof peers) && *peers) {
+        MultiByteToWideChar(CP_UTF8, 0, peers, -1, wp, 256);
+        SetEnvironmentVariableW(L"MPJ_LDN_PEERS", wp);
+    }
+}
+
 static int play(const wchar_t *rest) {
     wchar_t mpj[MAX_PATH], built[MAX_PATH];
     _snwprintf(mpj, MAX_PATH, L"%ls\\work\\gen\\bin\\mpj.exe", g_data);
@@ -128,8 +153,19 @@ static int play(const wchar_t *rest) {
         out("The game is not built yet. Start MPJRecomp.exe to set it up, or run MPJRecomp.exe --prepare --game <your extracted game>\n");
         return EXIT_NOT_BUILT;
     }
+    online_env();
     wchar_t *cmd = join(mpj, L"", rest);
-    return cmd ? run(mpj, cmd) : 1;
+    if (!cmd) return 1;
+    /* logs (NOTES 2026-12-04): the last run's kept as run_previous; with no console of ours (started from the window or
+     * Explorer) the game's console output goes to run\console.log, and an error end offers a zip of the logs */
+    logs_rotate();
+    HANDLE so = GetStdHandle(STD_OUTPUT_HANDLE), log = INVALID_HANDLE_VALUE;
+    int console = so && so != INVALID_HANDLE_VALUE;
+    if (!console) log = logs_console_file();
+    int code = log != INVALID_HANDLE_VALUE ? run_to(mpj, cmd, log, log) : run(mpj, cmd);
+    if (log != INVALID_HANDLE_VALUE) CloseHandle(log);
+    if (!console && code != 0) logs_offer_after_crash((DWORD)code);
+    return code;
 }
 
 /* the first line of a small text file starting with prefix, the rest of it in out (UTF-8 file) */
@@ -166,17 +202,25 @@ static int built_for_this_release(void) {
 }
 
 /* ------------------------------------------------------------------------------------------------------- the window */
-enum { ID_PATH = 100, ID_BROWSE, ID_BUILD, ID_COPY, ID_PLAY, ID_SETTINGS, ID_UPDATE, ID_NOTES, ID_TICK_UPDATE, ID_TICK_DIRECT };
+/* ID_SETTINGS: the sidebar's Settings; ID_ONLINE / ID_ONLINE_LAN: Online play's Off / LAN */
+enum { ID_PATH = 100, ID_BROWSE, ID_BUILD, ID_COPY, ID_PLAY, ID_SETTINGS, ID_UPDATE, ID_NOTES, ID_TICK_UPDATE, ID_TICK_DIRECT,
+       ID_ONLINE, ID_PEERS, ID_FIREWALL, ID_ONLINE_LAN, ID_NAV_HOME, ID_NAV_ONLINE, ID_LOGS };
 #define WM_LINE (WM_APP + 1)                            /* lParam: one output line (HeapAlloc'd wide string) */
 #define WM_DONE (WM_APP + 2)                            /* wParam: the build's exit code */
+#define WM_FW_DONE (WM_APP + 3)                         /* wParam: the firewall step's result (FW_*) */
 #define TAIL 14
-#define CLIENT_W 640
-#define CLIENT_H 440
-enum { P_SETUP, P_HOME, P_SETTINGS };
+#define CLIENT_W 880
+#define CLIENT_H 600
+#define SIDE_W 208                                      /* the sidebar (not on the setup page) */
 
-static HWND w_intro, w_path, w_browse, w_build, w_prog, w_status, w_log, w_copy;                    /* setup */
-static HWND w_title, w_ver, w_play, w_settings, w_upd, w_updb, w_notes, w_uprog, w_tick_upd, w_tick_direct;  /* home */
-static int dpi = 96, page, building, wrong_input, status_red, upd_red, play_after, newer, updating, restart_after;
+static HWND w_setup_title, w_intro, w_path_lbl, w_path, w_browse, w_build, w_prog, w_status, w_log, w_copy;       /* setup */
+static HWND w_side_name, w_side_sub, w_nav_home, w_nav_online, w_settings, w_side_ver;                          /* sidebar */
+static HWND w_title, w_ver, w_play, w_play_head, w_play_hint, w_upd_head, w_upd, w_updb, w_notes, w_uprog,
+            w_tick_upd, w_tick_direct, w_tick_hint, w_help_head, w_help_text, w_logs, w_setup_logs;                                                             /* home */
+static HWND w_on_title, w_on_sub, w_mode_lbl, w_online, w_online_lan, w_mode_hint, w_peers_lbl, w_peers, w_peers_hint,
+            w_fw_lbl, w_fw_text, w_firewall, w_fw_status, w_on_foot;                                            /* online */
+static int log_card = -1;                               /* the failed build's log: its own card, shown with it */
+static int dpi = 96, page, building, wrong_input, fw_busy, play_after, newer, updating, restart_after;
 static HANDLE b_job, b_proc;
 static wchar_t tail[TAIL][400];
 static int tail_n;
@@ -190,15 +234,18 @@ HWND ui_child(const wchar_t *cls, const wchar_t *text, DWORD style, DWORD ex, in
 }
 
 static void set_status(const wchar_t *text, int red) {
-    status_red = red;
     SetWindowTextW(w_status, text);
-    InvalidateRect(w_status, NULL, TRUE);
+    ui_set_colour(w_status, red ? UI_DANGER : UI_TEXT2);
 }
 
 static void set_update_line(const wchar_t *text, int red) {
-    upd_red = red;
     SetWindowTextW(w_upd, text);
-    InvalidateRect(w_upd, NULL, TRUE);
+    ui_set_colour(w_upd, red ? UI_DANGER : UI_TEXT2);
+}
+
+static void set_fw_line(const wchar_t *text, int colour) {
+    SetWindowTextW(w_fw_status, text);
+    ui_set_colour(w_fw_status, colour);
 }
 
 static void set_picking(int on) {                     /* the folder row and Build usable or not */
@@ -216,25 +263,126 @@ static void load_home(void) {
     read_line(built, "built ", when, 64);
     _snwprintf(line, 200, L"Version %ls%ls%ls", *ver ? ver : L"(developer build)", *when ? L"    Game built " : L"", when);
     SetWindowTextW(w_ver, line);
+    _snwprintf(line, 200, L"Version %ls", *ver ? ver : L"(developer build)");
+    SetWindowTextW(w_side_ver, line);
     wchar_t ini[MAX_PATH];
     char v[16];
     launcher_ini_path(ini);
-    SendMessageW(w_tick_upd, BM_SETCHECK, !(ini_get(ini, "update_check", v, sizeof v) && !strcmp(v, "0")), 0);
-    SendMessageW(w_tick_direct, BM_SETCHECK, ini_get(ini, "start_directly", v, sizeof v) && !strcmp(v, "1"), 0);
+    ui_set_on(w_tick_upd, !(ini_get(ini, "update_check", v, sizeof v) && !strcmp(v, "0")));
+    ui_set_on(w_tick_direct, ini_get(ini, "start_directly", v, sizeof v) && !strcmp(v, "1"));
+    char peers[256];
+    wchar_t wpeers[256] = L"";
+    if (ini_get(ini, "online_peers", peers, sizeof peers)) MultiByteToWideChar(CP_UTF8, 0, peers, -1, wpeers, 256);
+    SetWindowTextW(w_peers, wpeers);
+}
+
+/* Online play's Off / LAN shown, and what goes with it */
+static void show_online_mode(void) {
+    int lan = online_lan();
+    ui_set_on(w_online, !lan);
+    ui_set_on(w_online_lan, lan);
+    EnableWindow(w_peers, lan);
+    EnableWindow(w_firewall, lan && !fw_busy);
+    InvalidateRect(g_main, NULL, FALSE);                 /* the address box's frame */
+    SetWindowTextW(w_play_hint, lan ? L"Online play: LAN. In the game, pick Online Match to make or join a room."
+                                    : L"Online play is off. Turn it on in Online to play with friends.");
+}
+
+/* "Allow through firewall" (online play): Windows Firewall drops what another PC sends first to a program it has no
+ * Allow rule for, or a Block rule (a cancelled "allow access" prompt makes one, and Block wins): the other player then
+ * could not join this PC's room (NOTES 2026-12-04). The button runs PowerShell elevated (Windows shows its own admin
+ * prompt; nothing runs without the player's Yes) for this install's mpj.exe: its Block rules removed, one Allow rule for
+ * incoming UDP on every network type added (kept if it is there already). */
+enum { FW_DONE, FW_FAILED, FW_CANCELLED, FW_NOGAME };
+static DWORD WINAPI firewall_job(LPVOID hwnd) {
+    wchar_t exe[MAX_PATH], q[2 * MAX_PATH], script[2048], b64[8192], params[8400];
+    _snwprintf(exe, MAX_PATH, L"%ls\\work\\gen\\bin\\mpj.exe", g_data);
+    int r = FW_FAILED;
+    if (GetFileAttributesW(exe) == INVALID_FILE_ATTRIBUTES) { PostMessageW((HWND)hwnd, WM_FW_DONE, FW_NOGAME, 0); return 0; }
+    int k = 0;                                           /* the path in a single-quoted PowerShell string: ' doubled */
+    for (const wchar_t *p = exe; *p && k < 2 * MAX_PATH - 2; p++) { if (*p == L'\'') q[k++] = L'\''; q[k++] = *p; }
+    q[k] = 0;
+    _snwprintf(script, 2048,
+        L"$ErrorActionPreference='Stop'; $exe='%ls'; "
+        L"Get-NetFirewallApplicationFilter -Program $exe -ErrorAction SilentlyContinue | Get-NetFirewallRule | "
+        L"Where-Object { $_.Action -eq 'Block' } | Remove-NetFirewallRule; "
+        L"$have = Get-NetFirewallApplicationFilter -Program $exe -ErrorAction SilentlyContinue | Get-NetFirewallRule | "
+        L"Where-Object { $_.Action -eq 'Allow' -and $_.Direction -eq 'Inbound' -and $_.Enabled -eq 'True' -and $_.Profile -eq 'Any' }; "
+        L"if (-not $have) { New-NetFirewallRule -DisplayName 'MPJ Recomp online' -Direction Inbound -Protocol UDP -Program $exe "
+        L"-Action Allow -Profile Any | Out-Null }; exit 0", q);
+    /* -EncodedCommand: base64 of the UTF-16LE script (no quoting through the command line) */
+    static const char t[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    const unsigned char *s = (const unsigned char *)script;
+    size_t n = wcslen(script) * 2, o = 0;
+    for (size_t i = 0; i < n && o + 4 < 8192; i += 3) {
+        unsigned v = s[i] << 16 | (i + 1 < n ? s[i + 1] << 8 : 0) | (i + 2 < n ? s[i + 2] : 0);
+        b64[o++] = t[v >> 18 & 63]; b64[o++] = t[v >> 12 & 63];
+        b64[o++] = i + 1 < n ? t[v >> 6 & 63] : L'='; b64[o++] = i + 2 < n ? t[v & 63] : L'=';
+    }
+    b64[o] = 0;
+    _snwprintf(params, 8400, L"-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -EncodedCommand %ls", b64);
+    SHELLEXECUTEINFOW e = {sizeof e};
+    e.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC;
+    e.hwnd = (HWND)hwnd;
+    e.lpVerb = L"runas";
+    e.lpFile = L"powershell.exe";
+    e.lpParameters = params;
+    e.nShow = SW_HIDE;
+    if (!ShellExecuteExW(&e)) r = GetLastError() == ERROR_CANCELLED ? FW_CANCELLED : FW_FAILED;
+    else {
+        DWORD code = 1;
+        if (e.hProcess) { WaitForSingleObject(e.hProcess, 60000); GetExitCodeProcess(e.hProcess, &code); CloseHandle(e.hProcess); }
+        r = code == 0 ? FW_DONE : FW_FAILED;
+    }
+    PostMessageW((HWND)hwnd, WM_FW_DONE, (WPARAM)r, 0);
+    return 0;
+}
+
+/* the friend's address box -> launcher.ini online_peers: IPv4 addresses, comma separated (spaces and ; become commas;
+ * anything else is dropped) */
+static void save_peers(void) {
+    wchar_t w[256], ini[MAX_PATH];
+    char out[256];
+    int n = 0, comma = 1;
+    GetWindowTextW(w_peers, w, 256);
+    for (wchar_t *p = w; *p && n < (int)sizeof out - 1; p++) {
+        if ((*p >= L'0' && *p <= L'9') || *p == L'.') { out[n++] = (char)*p; comma = 0; }
+        else if ((*p == L',' || *p == L' ' || *p == L';' || *p == L'\t') && !comma) { out[n++] = ','; comma = 1; }
+    }
+    while (n && out[n - 1] == ',') n--;
+    out[n] = 0;
+    launcher_ini_path(ini);
+    CreateDirectoryW(g_data, NULL);
+    ini_set(ini, "online_peers", out, NULL);
 }
 
 static void show_page(int p) {
-    HWND setup[] = {w_intro, w_path, w_browse, w_build, w_prog, w_status};
-    HWND home[] = {w_title, w_ver, w_play, w_settings, w_upd, w_updb, w_tick_upd, w_tick_direct};
+    HWND setup[] = {w_setup_title, w_intro, w_path_lbl, w_path, w_browse, w_build, w_prog, w_status};
+    HWND side[] = {w_side_name, w_side_sub, w_nav_home, w_nav_online, w_settings, w_side_ver};
+    HWND home[] = {w_title, w_ver, w_play, w_play_head, w_play_hint, w_upd_head, w_upd, w_updb, w_tick_upd, w_tick_direct, w_tick_hint,
+                   w_help_head, w_help_text, w_logs};
+    HWND online[] = {w_on_title, w_on_sub, w_mode_lbl, w_online, w_online_lan, w_mode_hint, w_peers_lbl, w_peers, w_peers_hint,
+                     w_fw_lbl, w_fw_text, w_firewall, w_fw_status, w_on_foot};
     page = p;
-    show(setup, 6, p == P_SETUP);
-    if (p != P_SETUP) { ShowWindow(w_log, SW_HIDE); ShowWindow(w_copy, SW_HIDE); }
-    show(home, 8, p == P_HOME);
+    SendMessageW(g_main, WM_SETREDRAW, FALSE, 0);
+    show(setup, 8, p == P_SETUP);
+    if (p != P_SETUP) { ShowWindow(w_log, SW_HIDE); ShowWindow(w_copy, SW_HIDE); ShowWindow(w_setup_logs, SW_HIDE); ui_card_page(log_card, -1); }
+    show(side, 6, p != P_SETUP);
+    show(home, 14, p == P_HOME);
+    show(online, 14, p == P_ONLINE);
     ShowWindow(w_notes, p == P_HOME && newer && *g_update.page ? SW_SHOW : SW_HIDE);
     ShowWindow(w_uprog, p == P_HOME && updating ? SW_SHOW : SW_HIDE);
     settings_show(p == P_SETTINGS);
-    SetWindowTextW(g_main, p == P_SETUP ? L"MPJ Recomp - set up" : p == P_SETTINGS ? L"MPJ Recomp - settings" : L"MPJ Recomp");
-    if (p == P_HOME) { load_home(); SetFocus(w_play); }
+    ui_set_on(w_nav_home, p == P_HOME);
+    ui_set_on(w_nav_online, p == P_ONLINE);
+    ui_set_on(w_settings, p == P_SETTINGS);
+    SetWindowTextW(g_main, p == P_SETUP ? L"MPJ Recomp - set up" : L"MPJ Recomp");
+    if (p != P_SETUP) { load_home(); show_online_mode(); }
+    SendMessageW(g_main, WM_SETREDRAW, TRUE, 0);
+    RedrawWindow(g_main, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
+    if (p == P_HOME) SetFocus(w_play);
+    if (p == P_ONLINE) SetFocus(online_lan() ? w_online_lan : w_online);
+    if (p == P_SETTINGS) SetFocus(w_settings);
     if (p == P_SETUP) SetFocus(w_build);
 }
 
@@ -307,14 +455,18 @@ static void start_build(void) {
     set_picking(0);
     ShowWindow(w_log, SW_HIDE);
     ShowWindow(w_copy, SW_HIDE);
+    ShowWindow(w_setup_logs, SW_HIDE);
+    ui_card_page(log_card, -1);
+    InvalidateRect(g_main, NULL, FALSE);
     SendMessageW(w_prog, PBM_SETPOS, 0, 0);
+    logs_build_open();
     set_status(L"Starting the build...", 0);
     HANDLE t = CreateThread(NULL, 0, reader, rd, 0, NULL);
     if (t) CloseHandle(t);
 }
 
 static void on_line(wchar_t *s) {
-    if (!wcsncmp(s, L"progress ", 9)) {
+    if (wcsncmp(s, L"progress ", 9)) logs_build_line(s);    if (!wcsncmp(s, L"progress ", 9)) {
         wchar_t *end;
         double f = wcstod(s + 9, &end);
         while (*end == L' ') end++;
@@ -334,6 +486,7 @@ static void on_line(wchar_t *s) {
 
 static void on_done(DWORD code) {
     building = 0;
+    logs_build_close();
     CloseHandle(b_proc);
     b_proc = NULL;
     set_picking(1);
@@ -353,8 +506,11 @@ static void on_done(DWORD code) {
     text[0] = 0;
     for (int i = 0; i < tail_n; i++) { wcscat(text, tail[i]); wcscat(text, L"\r\n"); }
     SetWindowTextW(w_log, text);
+    ui_card_page(log_card, P_SETUP);
     ShowWindow(w_log, SW_SHOW);
     ShowWindow(w_copy, SW_SHOW);
+    ShowWindow(w_setup_logs, SW_SHOW);
+    InvalidateRect(g_main, NULL, FALSE);
 }
 
 static void browse(void) {
@@ -386,6 +542,7 @@ static void on_update_info(int r, wchar_t *why) {
     release_version(have, 64);
     newer = r == 1;
     SetWindowTextW(w_updb, newer ? L"Update..." : L"Check now");
+    InvalidateRect(w_updb, NULL, FALSE);
     EnableWindow(w_updb, r != 2);
     switch (r) {
     case 1: _snwprintf(t, 400, L"A new version is out: %ls (you have %ls).", g_update.tag, have); set_update_line(t, 0); break;
@@ -418,6 +575,7 @@ static void update_clicked(void) {
     updating = 1;
     EnableWindow(w_play, FALSE);
     EnableWindow(w_settings, FALSE);
+    EnableWindow(w_nav_online, FALSE);
     EnableWindow(w_updb, FALSE);
     SendMessageW(w_uprog, PBM_SETPOS, 0, 0);
     ShowWindow(w_uprog, SW_SHOW);
@@ -436,6 +594,7 @@ static void update_done(int ok, wchar_t *why) {
     ShowWindow(w_uprog, SW_HIDE);
     EnableWindow(w_play, TRUE);
     EnableWindow(w_settings, TRUE);
+    EnableWindow(w_nav_online, TRUE);
     EnableWindow(w_updb, TRUE);
     wchar_t t[600];
     _snwprintf(t, 600, L"The update was not installed: %ls.", why ? why : L"unknown reason");
@@ -451,91 +610,167 @@ static void restart_new_version(void) {
     if (CreateProcessW(exe, cmd, NULL, NULL, FALSE, 0, NULL, g_dir, &si, &pi)) { CloseHandle(pi.hThread); CloseHandle(pi.hProcess); }
 }
 
-static void tick(HWND w, const char *key) {
+static void tick(HWND w, const char *key) {           /* a switch flipped: its new state written */
     wchar_t ini[MAX_PATH];
     launcher_ini_path(ini);
     CreateDirectoryW(g_data, NULL);
-    int on = SendMessageW(w, BM_GETCHECK, 0, 0) == BST_CHECKED;
-    ini_set(ini, key, on ? "1" : "0", NULL);
+    ui_set_on(w, !ui_on(w));
+    ini_set(ini, key, ui_on(w) ? "1" : "0", NULL);
+}
+
+static void set_online(int lan) {
+    wchar_t ini[MAX_PATH];
+    launcher_ini_path(ini);
+    CreateDirectoryW(g_data, NULL);
+    ini_set(ini, "online", lan ? "lan" : "0", NULL);
+    show_online_mode();
 }
 
 static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     switch (m) {
     case WM_CREATE: {
         g_main = h;
-        /* setup page */
-        w_intro = ui_child(L"STATIC", L"Pick your extracted MPJ 2.2.0: the folder with exefs "
-                           L"and romfs in it (dumped from your own Switch; no keys needed).", 0, 0, 24, 20, 592, 34, 0);
-        w_path = ui_child(L"EDIT", L"", WS_TABSTOP | ES_AUTOHSCROLL, WS_EX_CLIENTEDGE, 24, 64, 476, 24, ID_PATH);
-        w_browse = ui_child(L"BUTTON", L"Browse...", WS_TABSTOP, 0, 510, 63, 106, 26, ID_BROWSE);
-        w_build = ui_child(L"BUTTON", L"Build", WS_TABSTOP | BS_DEFPUSHBUTTON, 0, 24, 102, 110, 30, ID_BUILD);
-        w_prog = ui_child(PROGRESS_CLASSW, L"", 0, 0, 146, 107, 470, 20, 0);
-        SendMessageW(w_prog, PBM_SETRANGE32, 0, 1000);
-        w_status = ui_child(L"STATIC", L"", SS_LEFT, 0, 24, 144, 592, 34, 0);
-        w_log = ui_child(L"EDIT", L"", ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL | WS_HSCROLL,
-                         WS_EX_CLIENTEDGE, 24, 184, 592, 196, 0);
-        w_copy = ui_child(L"BUTTON", L"Copy", WS_TABSTOP, 0, 510, 390, 106, 28, ID_COPY);
+        ui_window_frame(h);
+        /* setup page (no sidebar) */
+        w_setup_title = ui_label(L"Set up MPJ Recomp", g_f_title, UI_TEXT, 40, 28, 800, 44, UI_PAGE, 0);
+        w_intro = ui_label(L"Pick your extracted MPJ 2.2.0: the folder with exefs and romfs in it (dumped from your own "
+                           L"Switch; no keys needed). The game is built from it once, on this PC.", g_f_body, UI_TEXT2, 40, 76, 800, 44, UI_PAGE, 0);
+        ui_card(P_SETUP, 40, 132, 800, 212);
+        w_path_lbl = ui_label(L"Game folder", g_f_semi, UI_TEXT, 64, 152, 400, 22, UI_CARD, 0);
+        w_path = ui_input(64, 180, 600, 34, ID_PATH, UI_CARD, ES_AUTOHSCROLL);
+        w_browse = ui_button(L"Browse...", UI_SECONDARY, 676, 180, 140, 34, ID_BROWSE, UI_CARD);
+        w_build = ui_button(L"Build", UI_PRIMARY, 64, 232, 140, 36, ID_BUILD, UI_CARD);
+        w_prog = ui_progress(222, 244, 594, UI_CARD);
+        w_status = ui_label(L"Building takes 15 to 60 minutes, once.", g_f_body, UI_TEXT2, 64, 284, 752, 40, UI_CARD, SS_LEFT);
+        log_card = ui_card(-1, 40, 360, 800, 196);
+        w_log = ui_input(64, 378, 752, 120, 0, UI_CARD, ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL | WS_HSCROLL);
+        w_copy = ui_button(L"Copy", UI_SECONDARY, 696, 510, 120, 32, ID_COPY, UI_CARD);
+        w_setup_logs = ui_button(L"Save logs", UI_SECONDARY, 564, 510, 120, 32, ID_LOGS, UI_CARD);
+        ShowWindow(w_setup_logs, SW_HIDE);
         ShowWindow(w_log, SW_HIDE);                      /* the log of a failed build, shown then */
         ShowWindow(w_copy, SW_HIDE);
         wchar_t ini[MAX_PATH], prev[MAX_PATH];           /* a copy picked for an earlier build */
         _snwprintf(ini, MAX_PATH, L"%ls\\work\\mpj.ini", g_data);
         if (read_line(ini, "dump", prev, MAX_PATH)) SetWindowTextW(w_path, prev);
-        /* main page */
-        w_title = ui_child(L"STATIC", L"MPJ Recomp", 0, 0, 24, 16, 592, 44, 0);
-        SendMessageW(w_title, WM_SETFONT, (WPARAM)g_font_big, FALSE);
-        w_ver = ui_child(L"STATIC", L"", 0, 0, 24, 62, 592, 20, 0);
-        w_play = ui_child(L"BUTTON", L"Play", WS_TABSTOP | BS_DEFPUSHBUTTON, 0, 24, 98, 200, 52, ID_PLAY);
-        SendMessageW(w_play, WM_SETFONT, (WPARAM)g_font_big, FALSE);
-        w_settings = ui_child(L"BUTTON", L"Settings", WS_TABSTOP, 0, 236, 98, 150, 52, ID_SETTINGS);
-        w_upd = ui_child(L"STATIC", L"", SS_LEFT, 0, 24, 180, 350, 40, 0);
-        w_notes = ui_child(L"BUTTON", L"What's new", WS_TABSTOP, 0, 384, 176, 110, 30, ID_NOTES);
-        w_updb = ui_child(L"BUTTON", L"Check now", WS_TABSTOP, 0, 506, 176, 110, 30, ID_UPDATE);
-        w_uprog = ui_child(PROGRESS_CLASSW, L"", 0, 0, 24, 226, 592, 18, 0);
-        SendMessageW(w_uprog, PBM_SETRANGE32, 0, 1000);
-        w_tick_upd = ui_child(L"BUTTON", L"Check for updates once a day", WS_TABSTOP | BS_AUTOCHECKBOX, 0, 24, 262, 592, 24, ID_TICK_UPDATE);
-        w_tick_direct = ui_child(L"BUTTON", L"Start the game directly next time (hold Shift while MPJRecomp starts to see this window again)",
-                                 WS_TABSTOP | BS_AUTOCHECKBOX, 0, 24, 292, 592, 24, ID_TICK_DIRECT);
+        /* sidebar */
+        w_side_name = ui_label(L"MPJ Recomp", g_f_h2, UI_TEXT, 24, 26, 172, 30, UI_SIDE, 0);
+        w_side_sub = ui_label(L"for MPJ 2.2.0", g_f_small, UI_TEXT3, 24, 56, 172, 20, UI_SIDE, 0);
+        w_nav_home = ui_button(L"Home", UI_NAV, 12, 100, 184, 38, ID_NAV_HOME, UI_SIDE);
+        w_nav_online = ui_button(L"Online play", UI_NAV, 12, 142, 184, 38, ID_NAV_ONLINE, UI_SIDE);
+        w_settings = ui_button(L"Settings", UI_NAV, 12, 184, 184, 38, ID_SETTINGS, UI_SIDE);
+        w_side_ver = ui_label(L"", g_f_small, UI_TEXT3, 24, CLIENT_H - 40, 172, 20, UI_SIDE, 0);
+        /* home */
+        w_title = ui_label(L"MPJ Recomp", g_f_title, UI_TEXT, 240, 28, 608, 44, UI_PAGE, 0);
+        w_ver = ui_label(L"", g_f_body, UI_TEXT2, 240, 74, 608, 22, UI_PAGE, 0);
+        ui_card(P_HOME, 240, 112, 608, 124);
+        w_play = ui_button(L"Play", UI_PLAY, 264, 136, 200, 76, ID_PLAY, UI_CARD);
+        w_play_head = ui_label(L"Ready to play", g_f_h2, UI_TEXT, 488, 140, 336, 30, UI_CARD, 0);
+        w_play_hint = ui_label(L"", g_f_body, UI_TEXT2, 488, 172, 336, 44, UI_CARD, SS_LEFT);
+        ui_card(P_HOME, 240, 252, 608, 228);
+        w_upd_head = ui_label(L"Updates", g_f_h2, UI_TEXT, 264, 270, 280, 30, UI_CARD, 0);
+        w_notes = ui_button(L"What's new", UI_SECONDARY, 572, 268, 120, 32, ID_NOTES, UI_CARD);
+        w_updb = ui_button(L"Check now", UI_SECONDARY, 704, 268, 120, 32, ID_UPDATE, UI_CARD);
+        w_upd = ui_label(L"", g_f_body, UI_TEXT2, 264, 306, 560, 22, UI_CARD, SS_LEFT | SS_ENDELLIPSIS);
+        w_uprog = ui_progress(264, 332, 560, UI_CARD);
+        w_tick_upd = ui_button(L"Check for updates once a day", UI_TOGGLE, 264, 354, 560, 36, ID_TICK_UPDATE, UI_CARD);
+        w_tick_direct = ui_button(L"Start the game directly next time", UI_TOGGLE, 264, 394, 560, 36, ID_TICK_DIRECT, UI_CARD);
+        w_tick_hint = ui_label(L"Hold Shift while MPJRecomp starts to see this window again.", g_f_small, UI_TEXT3, 264, 432, 560, 22, UI_CARD, 0);
+        ui_card(P_HOME, 240, 496, 608, 84);
+        w_help_head = ui_label(L"Problems?", g_f_semi, UI_TEXT, 264, 512, 400, 22, UI_CARD, 0);
+        w_help_text = ui_label(L"One zip on your Desktop, to send with a bug report.", g_f_body,
+                               UI_TEXT2, 264, 536, 420, 40, UI_CARD, SS_LEFT);
+        w_logs = ui_button(L"Save logs", UI_SECONDARY, 704, 520, 120, 32, ID_LOGS, UI_CARD);
+        /* online */
+        w_on_title = ui_label(L"Online play", g_f_title, UI_TEXT, 240, 28, 608, 44, UI_PAGE, 0);
+        w_on_sub = ui_label(L"Play with friends at home or over a VPN such as Radmin VPN or ZeroTier. Rooms are made between "
+                            L"your PCs; no Nintendo server is involved.", g_f_body, UI_TEXT2, 240, 74, 608, 44, UI_PAGE, 0);
+        ui_card(P_ONLINE, 240, 128, 608, 380);
+        w_mode_lbl = ui_label(L"Mode", g_f_semi, UI_TEXT, 264, 148, 300, 22, UI_CARD, 0);
+        w_online = ui_button(L"Off", UI_SEGMENT, 264, 176, 120, 34, ID_ONLINE, UI_CARD);
+        w_online_lan = ui_button(L"LAN", UI_SEGMENT, 390, 176, 120, 34, ID_ONLINE_LAN, UI_CARD);
+        w_mode_hint = ui_label(L"Home network or a VPN (Radmin VPN, ZeroTier)", g_f_body, UI_TEXT2, 528, 183, 296, 22, UI_CARD, 0);
+        w_peers_lbl = ui_label(L"Host's address (optional)", g_f_semi, UI_TEXT, 264, 232, 400, 22, UI_CARD, 0);
+        w_peers = ui_input(264, 260, 300, 34, ID_PEERS, UI_CARD, ES_AUTOHSCROLL);
+        SendMessageW(w_peers, EM_SETLIMITTEXT, 200, 0);
+        w_peers_hint = ui_label(L"Leave empty: rooms are found by themselves, at home or on a VPN like Radmin VPN or ZeroTier. "
+                                L"If a room does not show up, type the host's VPN or home address.", g_f_body, UI_TEXT2, 264, 302, 560, 44, UI_CARD, SS_LEFT);
+        w_fw_lbl = ui_label(L"Windows Firewall", g_f_semi, UI_TEXT, 264, 364, 400, 22, UI_CARD, 0);
+        w_fw_text = ui_label(L"Lets other players reach this PC. Windows asks for admin rights first.", g_f_body, UI_TEXT2,
+                             264, 390, 380, 44, UI_CARD, SS_LEFT);
+        w_firewall = ui_button(L"Allow", UI_SHIELD, 664, 386, 160, 36, ID_FIREWALL, UI_CARD);
+        w_fw_status = ui_label(L"", g_f_body, UI_TEXT2, 264, 446, 560, 44, UI_CARD, SS_LEFT);
+        w_on_foot = ui_label(L"Everyone picks LAN here; then in the game: Online Match.", g_f_small, UI_TEXT3, 240, 520, 608, 22, UI_PAGE, 0);
         settings_create();
         return 0;
     }
     case WM_COMMAND:
-        if (page == P_SETTINGS && LOWORD(wp) == ID_SETTINGS_BACK) { show_page(P_HOME); return 0; }
+        if (lp && (HIWORD(wp) == EN_SETFOCUS || HIWORD(wp) == EN_KILLFOCUS)) ui_input_focus((HWND)lp);
         if (page == P_SETTINGS && settings_command(wp, lp)) return 0;
         switch (LOWORD(wp)) {
+        case IDOK:                                       /* Enter */
+            if (page == P_HOME && !updating) { play_after = 1; DestroyWindow(h); }
+            else if (page == P_SETUP && !building) start_build();
+            return 0;
+        case ID_LOGS: logs_save_and_show(h); return 0;
+        case ID_NAV_HOME: if (page != P_HOME) show_page(P_HOME); return 0;
+        case ID_NAV_ONLINE: if (!updating && page != P_ONLINE) show_page(P_ONLINE); return 0;
         case ID_BROWSE: browse(); return 0;
         case ID_BUILD: if (!building) start_build(); return 0;
         case ID_COPY: SendMessageW(w_log, EM_SETSEL, 0, -1); SendMessageW(w_log, WM_COPY, 0, 0); return 0;
-        case ID_PLAY: if (!updating) { play_after = 1; DestroyWindow(h); } return 0;
-        case ID_SETTINGS: if (!updating) show_page(P_SETTINGS); return 0;
+        case ID_PLAY: if (!updating) { save_peers(); play_after = 1; DestroyWindow(h); } return 0;
+        case ID_SETTINGS: if (!updating && page != P_SETTINGS) show_page(P_SETTINGS); return 0;
         case ID_UPDATE: if (!updating) update_clicked(); return 0;
         case ID_NOTES:
             if (!_wcsnicmp(g_update.page, L"https://", 8)) ShellExecuteW(h, L"open", g_update.page, NULL, NULL, SW_SHOWNORMAL);
             return 0;
         case ID_TICK_UPDATE: tick(w_tick_upd, "update_check"); return 0;
         case ID_TICK_DIRECT: tick(w_tick_direct, "start_directly"); return 0;
+        case ID_ONLINE: set_online(0); return 0;
+        case ID_ONLINE_LAN: set_online(1); return 0;
+        case ID_FIREWALL:
+            if (!fw_busy) {
+                HANDLE th = CreateThread(NULL, 0, firewall_job, h, 0, NULL);
+                if (th) { fw_busy = 1; CloseHandle(th); EnableWindow(w_firewall, FALSE); set_fw_line(L"Waiting for Windows' admin prompt (Yes to allow)...", UI_TEXT2); }
+            }
+            return 0;
+        case ID_PEERS: if (HIWORD(wp) == EN_KILLFOCUS) save_peers(); return 0;
         }
         break;
-    case WM_NOTIFY: if (page == P_SETTINGS) settings_notify((NMHDR *)lp); break;
     case WM_LINE: on_line((wchar_t *)lp); HeapFree(GetProcessHeap(), 0, (void *)lp); return 0;
     case WM_DONE: on_done((DWORD)wp); return 0;
+    case WM_FW_DONE:
+        fw_busy = 0;
+        EnableWindow(w_firewall, online_lan());
+        set_fw_line(wp == FW_DONE ? L"Done: the game is allowed (other players can reach this PC)."
+                    : wp == FW_CANCELLED ? L"Not changed: the admin prompt was cancelled."
+                    : wp == FW_NOGAME ? L"Build the game first." : L"The firewall could not be changed.", wp == FW_DONE ? UI_GOOD : UI_DANGER);
+        return 0;
     case WM_UPDATE_INFO: on_update_info((int)wp, (wchar_t *)lp); if (lp) HeapFree(GetProcessHeap(), 0, (void *)lp); return 0;
     case WM_UPDATE_PROGRESS:
         SendMessageW(w_uprog, PBM_SETPOS, wp, 0);
         if (lp) { set_update_line((wchar_t *)lp, 0); HeapFree(GetProcessHeap(), 0, (void *)lp); }
         return 0;
     case WM_UPDATE_DONE: update_done((int)wp, (wchar_t *)lp); if (lp) HeapFree(GetProcessHeap(), 0, (void *)lp); return 0;
-    case WM_CTLCOLORSTATIC:
-        if (page == P_SETTINGS && settings_is_label((HWND)lp)) {
-            SetBkMode((HDC)wp, TRANSPARENT);
-            SetTextColor((HDC)wp, GetSysColor(COLOR_WINDOWTEXT));
-            return (LRESULT)settings_label_brush();
-        }
-        if ((HWND)lp == w_status || (HWND)lp == w_upd) {
-            int red = (HWND)lp == w_status ? status_red : upd_red;
-            SetTextColor((HDC)wp, red ? RGB(190, 0, 0) : GetSysColor(COLOR_WINDOWTEXT));
-            SetBkColor((HDC)wp, GetSysColor(COLOR_BTNFACE));
-            return (LRESULT)GetSysColorBrush(COLOR_BTNFACE);
-        }
+    case WM_CTLCOLORSTATIC: case WM_CTLCOLOREDIT: case WM_CTLCOLORLISTBOX: return ui_ctlcolor(m, (HDC)wp, (HWND)lp);
+    case WM_DRAWITEM: ui_draw_item((const DRAWITEMSTRUCT *)lp); return TRUE;
+    case WM_ERASEBKGND: return 1;
+    case WM_PAINT: {                                     /* off-screen, then one copy: no flicker */
+        PAINTSTRUCT ps;
+        HDC dc = BeginPaint(h, &ps);
+        RECT c;
+        GetClientRect(h, &c);
+        HDC md = CreateCompatibleDC(dc);
+        HBITMAP bm = CreateCompatibleBitmap(dc, c.right, c.bottom), ob = SelectObject(md, bm);
+        ui_paint(h, md, page, page == P_SETUP ? 0 : SIDE_W);
+        BitBlt(dc, 0, 0, c.right, c.bottom, md, 0, 0, SRCCOPY);
+        SelectObject(md, ob);
+        DeleteObject(bm);
+        DeleteDC(md);
+        EndPaint(h, &ps);
+        return 0;
+    }
+    case WM_SETTINGCHANGE:                               /* Windows' light / dark app mode or accent changed */
+        if (lp && !wcscmp((const wchar_t *)lp, L"ImmersiveColorSet")) ui_theme_changed(h);
         break;
     case WM_CLOSE:
         if (updating) {
@@ -581,23 +816,17 @@ static int launcher_window(int first_page) {
     HDC dc = GetDC(NULL);
     dpi = GetDeviceCaps(dc, LOGPIXELSY);
     ReleaseDC(NULL, dc);
-    NONCLIENTMETRICSW ncm = {sizeof ncm};
-    SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof ncm, &ncm, 0);
-    g_font = CreateFontIndirectW(&ncm.lfMessageFont);
-    LOGFONTW big = ncm.lfMessageFont;
-    big.lfHeight = big.lfHeight * 2;
-    big.lfWeight = FW_SEMIBOLD;
-    g_font_big = CreateFontIndirectW(&big);
+    ui_init();                                          /* colours, fonts (g_font, g_font_big too), GDI+ */
 
     WNDCLASSW wc = {0};
     wc.lpfnWndProc = wndproc;
     wc.hInstance = GetModuleHandleW(NULL);
     wc.hCursor = LoadCursorW(NULL, (LPCWSTR)IDC_ARROW);
-    wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
+    wc.hbrBackground = NULL;                            /* painted in WM_PAINT */
     wc.hIcon = LoadIconW(NULL, (LPCWSTR)IDI_APPLICATION);
     wc.lpszClassName = L"MPJRecompWindow";
     RegisterClassW(&wc);
-    DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+    DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
     RECT r = {0, 0, S(CLIENT_W), S(CLIENT_H)};
     AdjustWindowRect(&r, style, FALSE);
     HWND h = CreateWindowExW(WS_EX_CONTROLPARENT, wc.lpszClassName, L"MPJ Recomp", style, CW_USEDEFAULT, CW_USEDEFAULT,

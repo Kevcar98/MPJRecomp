@@ -10,7 +10,7 @@ param(
   [string]$Work = '',
   [string]$Tools = '',
   [string]$Out = '',
-  [string]$Version = '0.1.0',
+  [string]$Version = '0.1.1',
   [switch]$Zip
 )
 $ErrorActionPreference = 'Stop'
@@ -85,8 +85,9 @@ $res = Join-Path ([IO.Path]::GetTempPath()) "mpj_recomp_res_$PID.o"
 & (Join-Path $llvm 'bin\llvm-windres.exe') -I (Join-Path $repo 'builder') (Join-Path $repo 'builder\mpj_recomp.rc') -O coff -o $res
 if ($LASTEXITCODE) { throw 'MPJRecomp.exe resources did not build' }
 & (Join-Path $llvm 'bin\clang.exe') -O2 -municode -mwindows -o (Join-Path $Out 'MPJRecomp.exe') (Join-Path $repo 'builder\mpj_recomp.c') `
-  (Join-Path $repo 'builder\launcher_settings.c') (Join-Path $repo 'builder\launcher_update.c') $res `
-  -lcomctl32 -lole32 -luuid -lwinhttp -lbcrypt -lshell32 -luxtheme
+  (Join-Path $repo 'builder\launcher_settings.c') (Join-Path $repo 'builder\launcher_update.c') `
+  (Join-Path $repo 'builder\launcher_ui.c') (Join-Path $repo 'builder\launcher_logs.c') $res `
+  -lcomctl32 -lole32 -luuid -lwinhttp -lbcrypt -lshell32 -luxtheme -ldwmapi -lgdiplus
 $rc = $LASTEXITCODE
 Remove-Item $res -ErrorAction SilentlyContinue
 if ($rc) { throw 'MPJRecomp.exe did not build' }

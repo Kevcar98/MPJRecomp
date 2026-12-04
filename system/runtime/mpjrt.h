@@ -11,6 +11,7 @@
 void mpj_log_open(const char *work_dir);
 void mpj_log(const char *fmt, ...);                         /* run/mpj.log and stderr */
 void mpj_log_to(const char *file, const char *fmt, ...);    /* run/<file> only */
+double mpj_save_last(void);                                 /* [mpj] the game's last save (hle_fs.c commit), seconds since the start; -1 none */
 double mpj_uptime(void);                                    /* seconds since the process started */
 void mpj_log_backtrace(Ctx *c);                             /* guest call chain (frame pointers) to mpj.log */
 void mpj_set_hold_flag(volatile long *f);                   /* core.c: guest threads stop at safe points while *f (the PC menu) */
@@ -122,6 +123,7 @@ void mpj_hle_register(const char *name, HleFn fn);
 #define MPJ_HOSTFN_BASE 0x7A00000000ULL
 #define MPJ_HOSTFN_MAX  65536
 uint64_t mpj_hostfn_address(const char *name, HleFn fn);
+void mpj_name_key(const char *name, char out[24]);      /* the h: key of a symbol name (as the handler tables list it) */
 const char *mpj_hostfn_current_name(void);             /* name of the host function running on this thread */
 unsigned long long mpj_hostfn_current_calls(void);     /* how often it was called so far (host-function addresses) */
 int mpj_hostfn_count(void);

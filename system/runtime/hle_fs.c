@@ -385,6 +385,10 @@ static void fs_Unmount(Ctx *c) {                         /* uncommitted changes 
     LeaveCriticalSection(&lock);
     mpj_log_to("files.log", "unmount \"%s\"%s", name ? name : "(null)", m ? "" : ": not mounted");
 }
+/* [mpj] 2026-12-04: when the game last made its save data permanent (a CommitSaveData that worked), seconds since the
+ * start; -1 not yet in this run. The PC menu's Quit game asks it (mpjgfx.dll) to say what quitting loses. */
+static volatile LONG64 g_save_ms = -1;
+double mpj_save_last(void) { LONG64 v = g_save_ms; return v < 0 ? -1.0 : v / 1000.0; }
 static void fs_CommitSaveData(Ctx *c) {                  /* (mount name) */
     fs_init();
     const char *name = STR(0);
@@ -414,7 +418,7 @@ static void fs_CommitSaveData(Ctx *c) {                  /* (mount name) */
     }
     if (ok) ok = MoveFileExA(journal, marker, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);   /* decided here */
     if (ok) { changes = journal_apply(marker); ok = changes >= 0; }
-    if (ok) { tomb_clear(m); remove_tree(m->work); mkdir_one(m->work); }
+    if (ok) { tomb_clear(m); remove_tree(m->work); mkdir_one(m->work); InterlockedExchange64(&g_save_ms, (LONG64)(mpj_uptime() * 1000.0)); }
     commit_done(mx);
     LeaveCriticalSection(&lock);
     mpj_log_to("files.log", "commit \"%s\": %s (%d changes)", name, ok ? "ok" : "FAILED", changes);

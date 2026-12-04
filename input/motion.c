@@ -35,6 +35,19 @@ int motion_mode(void) {
 /* the PC menu's Motion controls row (graphics/wt/pcmenu.c, through graphics/compat/stubs.c): at once */
 int mpjinput_motion_set(const char *val) { InterlockedExchange(&g_mode, parse_mode(val)); return 1; }
 
+/* mpj.ini motion_sensitivity (the emulated tilt's reach; a real sensor's turning speed) and motion_swing_strength (the
+ * emulated swing's size and push), percent, 100 = as before; the PC menu's rows set them at once */
+static volatile LONG g_sens = -1, g_swing = -1;
+static LONG pct(const char *v) { int p = v ? atoi(v) : 100; return p < 10 ? 10 : p > 300 ? 300 : p; }
+double motion_sensitivity(void) { if (g_sens < 0) InterlockedExchange(&g_sens, pct(mpj_ini("motion_sensitivity", "100"))); return g_sens / 100.0; }
+static double swing_strength(void) { if (g_swing < 0) InterlockedExchange(&g_swing, pct(mpj_ini("motion_swing_strength", "100"))); return g_swing / 100.0; }
+int mpjinput_motion_scale_set(const char *key, const char *val) {
+    if (!strcmp(key, "motion_sensitivity")) InterlockedExchange(&g_sens, pct(val));
+    else if (!strcmp(key, "motion_swing_strength")) InterlockedExchange(&g_swing, pct(val));
+    else return hid_motion_key_set(key, val);           /* [mpj] 2026-12-04: motion_tilt (hid.c) */
+    return 1;
+}
+
 typedef struct {
     int on;
     double last, roll, pitch, swing_t;       /* swing_t: time into the current swing, < 0 none */
@@ -63,8 +76,10 @@ static void mul(const double a[9], const double b[9], double o[9]) {
 }
 static double swing_angle(double t) {        /* the swing's extra pitch t seconds in: out quickly, back slower */
     if (t < 0) return 0;
-    if (t < SWING_UP) return SWING_ANGLE * sin(PI / 2 * t / SWING_UP);
-    if (t < SWING_UP + SWING_BACK) return SWING_ANGLE * cos(PI / 2 * (t - SWING_UP) / SWING_BACK);
+    double a = SWING_ANGLE * swing_strength();
+    if (a > 170.0 * PI / 180.0) a = 170.0 * PI / 180.0;
+    if (t < SWING_UP) return a * sin(PI / 2 * t / SWING_UP);
+    if (t < SWING_UP + SWING_BACK) return a * cos(PI / 2 * (t - SWING_UP) / SWING_BACK);
     return 0;
 }
 
@@ -81,13 +96,14 @@ void motion_fake(int p, float tx, float ty, int swing, uint32_t hold, float acce
         static int flip = -1;
         if (flip < 0) { const char *e = getenv("MPJ_MOTION_FLIP"); flip = (e && strchr(e, 'r') ? 1 : 0) | (e && strchr(e, 'p') ? 2 : 0); }
         /* the tilt, eased toward the stick */
-        double k = 1 - exp(-dt / TILT_EASE);
-        v->roll += (tx * TILT_MAX - v->roll) * k;
-        v->pitch += (ty * TILT_MAX - v->pitch) * k;
+        double k = 1 - exp(-dt / TILT_EASE), tm = TILT_MAX * motion_sensitivity();
+        if (tm > 85.0 * PI / 180.0) tm = 85.0 * PI / 180.0;
+        v->roll += (tx * tm - v->roll) * k;
+        v->pitch += (ty * tm - v->pitch) * k;
         /* the swing: on a press, and again while held once the last one is over */
         if (v->swing_t >= 0) { v->swing_t += dt; if (v->swing_t >= SWING_UP + SWING_BACK) v->swing_t = -1; }
         if (swing && v->swing_t < 0) {
-            v->swing_t = 0; v->axis = 0; v->sign = -1;      /* about the right axis, the far end coming up: Hammer It Home takes it (MPJ_MOTION_SWINGTEST, NOTES) */
+            v->swing_t = 0; v->axis = 0; v->sign = -1;      /* about the right axis, the far end coming up: the swing minigame tested takes it (MPJ_MOTION_SWINGTEST) */
             if (getenv("MPJ_MOTION_SWINGTEST")) {      /* TEST: three swings about each axis, each way: x+, x-, y+, y-, z+, z- */
                 int var = (v->swings / 3) % 6;
                 v->axis = var / 2; v->sign = var % 2 ? -1 : 1;
@@ -118,7 +134,7 @@ void motion_fake(int p, float tx, float ty, int swing, uint32_t hold, float acce
         if (!gs) { const char *e = getenv("MPJ_MOTION_GRAV"); gs = e && atof(e) > 0 ? 1.0 : -1.0; }      /* TEST: gravity's sign */
         for (int i = 0; i < 3; i++) v->accel[i] = (float)(gs * r[6 + i]);
         if (v->swing_t >= 0 && v->swing_t < SWING_UP) {
-            double push = SWING_PUSH * sin(PI * v->swing_t / SWING_UP);
+            double push = SWING_PUSH * swing_strength() * sin(PI * v->swing_t / SWING_UP);
             for (int i = 0; i < 3; i++) v->accel[i] += (float)(push * fwd[i]);
         }
         memcpy(v->r, r, sizeof r);

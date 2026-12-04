@@ -60,6 +60,12 @@ static int window_focused(void) {
     GetWindowThreadProcessId(fg, &pid);
     return fg && pid == GetCurrentProcessId();
 }
+/* a [keyboard] binding down: either of its two keys (vk | vk2 << 8). 2026-12-04: before, the packed value went to
+ * GetAsyncKeyState as it was, so a binding with two keys (A = MOUSE2, ENTER) never counted. */
+static int kb_down(int v) {
+    int a = v & 0xff, b = v >> 8 & 0xff;
+    return (a && (GetAsyncKeyState(a) & 0x8000)) || (b && (GetAsyncKeyState(b) & 0x8000));
+}
 
 /* Two copies of the game on one PC (MPJ_NET_INSTANCE set, online local route) would both read the same controller:
  * then the pads count only in the copy whose window has the focus, like the keyboard always does (click or Alt+Tab to
@@ -275,9 +281,9 @@ static void read_player(int i, uint64_t *buttons, int st[4], int *wired) {
     }
     int kbp = g_sdl ? nnpad_keyboard_player() : 0;
     if (i == kbp && window_focused()) {
-        for (int b = 0; b < 16; b++) { int vk = nnpad_kb_vk(b); if (vk && (GetAsyncKeyState(vk) & 0x8000)) *buttons |= 1ull << b; }
+        for (int b = 0; b < 16; b++) if (kb_down(nnpad_kb_vk(b))) *buttons |= 1ull << b;
         int k[8];
-        for (int d = 0; d < 8; d++) { int vk = nnpad_kb_vk(16 + d); k[d] = vk && (GetAsyncKeyState(vk) & 0x8000); }
+        for (int d = 0; d < 8; d++) k[d] = kb_down(nnpad_kb_vk(16 + d));
         int lx = (k[2] - k[0]) * STICK_MAX, ly = (k[1] - k[3]) * STICK_MAX, rx = (k[6] - k[4]) * STICK_MAX, ry = (k[5] - k[7]) * STICK_MAX;
         if (lx && ly) { lx = lx * 23170 / STICK_MAX; ly = ly * 23170 / STICK_MAX; }   /* a diagonal as long as a straight push */
         if (rx && ry) { rx = rx * 23170 / STICK_MAX; ry = ry * 23170 / STICK_MAX; }
@@ -329,14 +335,58 @@ static int motion_fake_on(int i) {
     NnPadState ps;
     return !(g_sdl && i >= 0 && i < 8 && nnpad_get(i, &ps) && ps.has_motion);
 }
+/* [mpj] 2026-12-04: the virtual Joy-Con's own bindings (the PC menu's Button bindings, Motion). Tilt: the keyboard's
+ * motion keys while one is held (controllers.ini [keyboard] MOTION_LEFT/UP/RIGHT/DOWN), else the Tilt with stick (mpj.ini
+ * motion_tilt, set at once through mpjinput_motion_scale_set -> hid_motion_key_set). Swing: the keyboard's MOTION_SWING or
+ * the controller's swing button ([general] motion_swing_pad, a button as the pad reports it, before the button layout);
+ * a scripted run (WT_SEQ, MPJ_HID fake): its RS, as before. These replaced mpj.ini motion_swing (a Switch button). */
+static volatile LONG g_tilt_left = -1;
 static int motion_tilt_left(void) {                 /* 1: the left stick tilts */
-    static int v = -1;
-    if (v < 0) v = !_stricmp(mpj_ini("motion_tilt", "right_stick"), "left_stick");
-    return v;
+    if (g_tilt_left < 0) InterlockedExchange(&g_tilt_left, !_stricmp(mpj_ini("motion_tilt", "right_stick"), "left_stick"));
+    return g_tilt_left;
 }
-static uint64_t motion_swing_mask(void) {
-    static uint64_t m;
-    if (!m) { const char *n = mpj_ini("motion_swing", "RS"); m = seq_button(n, strlen(n)); if (!m) m = 1ull << BTN_STICK_R; }
+int hid_motion_key_set(const char *key, const char *val) {
+    if (!strcmp(key, "motion_tilt")) { InterlockedExchange(&g_tilt_left, !_stricmp(val, "left_stick")); return 1; }
+    return 0;
+}
+static int motion_kb(int i) { return g_sdl && i == nnpad_keyboard_player() && window_focused(); }
+/* player i's tilt (-1..1, right and forward) and swing, from what read_player gave (b, st) */
+static void motion_input(int i, uint64_t b, const int st[4], float *tx, float *ty, int *swing) {
+    int k = motion_tilt_left() ? 0 : 2;
+    *tx = st[k] / (float)STICK_MAX; *ty = st[k + 1] / (float)STICK_MAX;
+    *swing = (mpj_hid_fake || g_nseq > 0) && (b >> BTN_STICK_R & 1);
+    if (mpj_hid_fake) return;
+    NnPadState ps;
+    int pb = g_sdl ? nnpad_motion_swing_pad() : -1;
+    if (pb >= 0 && pads_live() && nnpad_get(i, &ps) && (ps.buttons >> pb & 1)) *swing = 1;
+    if (!motion_kb(i)) return;
+    int d[4];
+    for (int j = 0; j < 4; j++) d[j] = kb_down(nnpad_kb_vk(KB_MOTION + j));
+    if (d[0] || d[1] || d[2] || d[3]) {
+        float x = (float)(d[2] - d[0]), y = (float)(d[1] - d[3]);
+        if (x && y) { x *= 0.70710678f; y *= 0.70710678f; }      /* a diagonal as long as a straight push */
+        *tx = x; *ty = y;
+    }
+    if (kb_down(nnpad_kb_vk(KB_MOTION + 4))) *swing = 1;
+}
+/* the Switch buttons the swing presses too (a single right Joy-Con with the virtual one on: kept from the game, as the
+ * old swing button was): the controller's swing button as the layout makes it, the keys that share the swing key */
+static uint64_t motion_swing_switch(int i) {
+    uint64_t m = 0;
+    int pb = g_sdl ? nnpad_motion_swing_pad() : -1;
+    if (mpj_hid_fake || g_nseq > 0) m |= 1ull << BTN_STICK_R;
+    if (pb >= 0) {
+        unsigned char r[16];
+        if ((i < 8 && nnpad_bind_get(1 + i, r)) || nnpad_bind_get(0, r)) { for (int b = 0; b < 16; b++) if (r[b] == pb) m |= 1ull << b; }
+        else m |= 1ull << pb;
+    }
+    if (motion_kb(i)) {
+        int s = nnpad_kb_vk(KB_MOTION + 4), s1 = s & 0xff, s2 = s >> 8 & 0xff;
+        for (int b = 0; b < 16; b++) {
+            int v = nnpad_kb_vk(b), v1 = v & 0xff, v2 = v >> 8 & 0xff;
+            if ((v1 && (v1 == s1 || v1 == s2)) || (v2 && (v2 == s1 || v2 == s2))) m |= 1ull << b;
+        }
+    }
     return m;
 }
 static void fill_state(uint64_t out, uint32_t id) {
@@ -362,7 +412,7 @@ static void fill_state(uint64_t out, uint32_t id) {
                 st[3] = (b >> BTN_UP & 1) ? STICK_MAX : (b >> BTN_DOWN & 1) ? -STICK_MAX : 0;
             }
         }
-        if (fake) b &= ~motion_swing_mask();
+        if (fake) b &= ~motion_swing_switch(i);
         if (g_hold_type == 1) {
             /* held sideways (hold type horizontal, rail up): the Joy-Con is turned a quarter clockwise, so the player's
              * down is the stick's +x and right its +y (UNVERIFIED on a console; Tilt-a-Golf's pause menu did not move
@@ -558,9 +608,10 @@ static void h_GetSixAxisSensorStates(Ctx *c) {           /* (SixAxisSensorState 
         uint64_t b; int st[4], wired;
         read_player(i, &b, st, &wired);
         if (!mpj_hid_fake && menu_gate(i, b)) { b = 0; memset(st, 0, sizeof st); }      /* the PC menu has the pads */
-        int k = motion_tilt_left() ? 0 : 2;
-        float acc[3], gyr[3], ang[3], dir[9];
-        motion_fake(i, st[k] / (float)STICK_MAX, st[k + 1] / (float)STICK_MAX, (b & motion_swing_mask()) != 0, g_hold_type, acc, gyr, ang, dir);
+        float acc[3], gyr[3], ang[3], dir[9], tx, ty;
+        int swing;
+        motion_input(i, b, st, &tx, &ty, &swing);
+        motion_fake(i, tx, ty, swing, g_hold_type, acc, gyr, ang, dir);
         memcpy(P(o + 0x10), acc, 12); memcpy(P(o + 0x1c), gyr, 12); memcpy(P(o + 0x28), ang, 12); memcpy(P(o + 0x34), dir, 36);
         {   /* MPJ_SIXLOG=1: what the game is given, twice a second (hid.log) */
             static int on = -1; static double next;
@@ -568,7 +619,7 @@ static void h_GetSixAxisSensorStates(Ctx *c) {           /* (SixAxisSensorState 
             if (on && mpj_uptime() >= next) {
                 next = mpj_uptime() + 0.5;
                 mpj_log_to("hid.log", "six-axis (fake) npad %d hold %u: tilt %.2f %.2f swing %d | accel %.2f %.2f %.2f gyro %.2f %.2f %.2f angle %.2f %.2f %.2f",
-                           i, g_hold_type, st[k] / (float)STICK_MAX, st[k + 1] / (float)STICK_MAX, (b & motion_swing_mask()) != 0,
+                           i, g_hold_type, tx, ty, swing,
                            acc[0], acc[1], acc[2], gyr[0], gyr[1], gyr[2], ang[0], ang[1], ang[2]);
             }
         }
@@ -577,7 +628,11 @@ static void h_GetSixAxisSensorStates(Ctx *c) {           /* (SixAxisSensorState 
     }
     float f;
     NnPadState ps;
-    if (g_sdl && connected(i) && nnpad_get(i, &ps) && ps.has_motion) { memcpy(P(o + 0x10), ps.accel, 12); memcpy(P(o + 0x1c), ps.gyro, 12); }
+    if (g_sdl && connected(i) && nnpad_get(i, &ps) && ps.has_motion) {
+        float g[3], s = (float)motion_sensitivity();      /* the PC menu's Motion sensitivity: how fast the turns count */
+        for (int k = 0; k < 3; k++) g[k] = ps.gyro[k] * s;
+        memcpy(P(o + 0x10), ps.accel, 12); memcpy(P(o + 0x1c), g, 12);
+    }
     else { f = -1.0f; memcpy(P(o + 0x18), &f, 4); }
     f = 1.0f;
     memcpy(P(o + 0x34), &f, 4); memcpy(P(o + 0x44), &f, 4); memcpy(P(o + 0x54), &f, 4);

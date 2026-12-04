@@ -28,14 +28,27 @@ int  nnpad_get(int player, NnPadState *out);     /* 0 = none */
 void nnpad_rumble(int player, float low, float high);   /* amplitudes 0..1 of the low and high band */
 void nnpad_disconnect(int player);               /* DisconnectNpad: hidden until one of its buttons is pressed */
 int  nnpad_keyboard_player(void);                /* 0..7, -1 = nobody; fixed once resolved (see controllers.ini) */
-#define KB_N 25
-int  nnpad_kb_vk(int idx);                       /* configured virtual key: 0..15 = Pro buttons, 16..19 = left stick left/up/right/down, 20..23 = right stick, 24 = walk; 0 = unbound */
+#define KB_N 30
+#ifndef KB_MOTION
+#define KB_MOTION 25                                     /* [mpj] 25..29: the motion keys (kb_names.h) */
+#endif
+int  nnpad_kb_vk(int idx);                       /* configured virtual key: 0..15 = Pro buttons, 16..19 = left stick left/up/right/down, 20..23 = right stick, 24 = walk, 25..29 = motion tilt left/up/right/down, swing ([mpj]); 0 = unbound */
+int  nnpad_motion_swing_pad(void);               /* [mpj] 2026-12-04: the controller button (Pro bit, before the button layout) that swings; -1 none */
+int  nnpad_motion_swing_pad_set(int bit);
+int  nnpad_kb_motion_defaults(void);             /* the motion keys back to their defaults */
 int  nnpad_key_vk(const char *name);             /* one key name of controllers.ini (W, SPACE, LSHIFT, MOUSE1, ...) -> virtual key, 0 = unknown */
 int  nnpad_dev_list(char (*guid)[40], char (*name)[80], int *slot, int max);   /* [mpj] M10 A2 */
 const char *nnpad_slot_setting(int p);
 int  nnpad_slot_set(int p, const char *val);
 const char *nnpad_kb_setting(void);
 int  nnpad_kb_set(const char *val);
+const char *nnpad_input_setting(void);           /* [mpj] the F1 menu's Controls and Keyboard pages (nnpad_sdl.c) */
+int  nnpad_input_set(const char *val);
+int  nnpad_kb_key_set(int idx, int vk);
+int  nnpad_kb_defaults(void);
+int  nnpad_kb_key_name(int v, char *out, int n);
+const char *nnpad_kb_opt(const char *key);
+int  nnpad_kb_opt_set(const char *key, const char *val);
 int  nnpad_tool(int argc, char **argv);          /* --pad-test / --pad-map <n> / WT_PAD_TEST: returns the exit code, or -1 if this is no tool request */
 
 /* self-test hooks implemented by nnhid.c (they call the handlers the game calls) */

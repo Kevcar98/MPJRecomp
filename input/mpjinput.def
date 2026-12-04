@@ -27,4 +27,15 @@ EXPORTS
     nnpad_slot_set
     nnpad_kb_setting
     nnpad_kb_set
+    nnpad_input_setting
+    nnpad_input_set
+    nnpad_kb_key_set
+    nnpad_kb_defaults
+    nnpad_kb_motion_defaults
+    nnpad_motion_swing_pad
+    nnpad_motion_swing_pad_set
+    nnpad_kb_key_name
+    nnpad_kb_opt
+    nnpad_kb_opt_set
     mpjinput_motion_set
+    mpjinput_motion_scale_set

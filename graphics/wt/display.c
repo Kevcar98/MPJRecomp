@@ -279,6 +279,15 @@ void display_mouse_want(int on) {
     InterlockedExchange(&g_mouse_want, on);
     if (g_hwnd) PostMessageA(g_hwnd, WM_APP + 7, 0, 0);       /* the window thread applies it */
 }
+/* [mpj] the PC menu's Quit game row: the same exit request as the window's close button (nn::oe decides, then the clean
+ * shutdown that saves the shader caches) */
+void display_quit_request(void) {
+#ifdef _WIN32
+    if (g_hwnd) PostMessageA(g_hwnd, WM_CLOSE, 0, 0);
+#else
+    SDL_Event e; memset(&e, 0, sizeof e); e.type = SDL_EVENT_QUIT; SDL_PushEvent(&e);
+#endif
+}
 void display_mouse_take(int *dx, int *dy) { *dx = InterlockedExchange(&g_mdx, 0); *dy = InterlockedExchange(&g_mdy, 0); }
 int display_mouse_hold(void) {                              /* 1 while the buttons of the capturing click are still down */
     if (!g_mouse_hold) return 0;
@@ -344,6 +353,39 @@ static void adjust_rect(RECT *r, DWORD style, UINT dpi) {   /* the frame around 
     BOOL (WINAPI *af)(RECT *, DWORD, BOOL, DWORD, UINT) = u && g_dpi_aware ? (BOOL (WINAPI *)(RECT *, DWORD, BOOL, DWORD, UINT))(void *)GetProcAddress(u, "AdjustWindowRectExForDpi") : NULL;
     if (!af || !af(r, style, FALSE, 0, dpi)) AdjustWindowRect(r, style, FALSE);
 }
+/* [mpj] 2026-12-04: Display mode and Window size apply at once (they waited for the next start). On the window's thread
+ * (WM_APP + 8 from display_window_apply): the mode's style and topmost, as window_thread makes them, on the monitor the
+ * window is on now; windowed: graphics.ini's size at that monitor's scaling, centred on its work area. The next present
+ * makes a swapchain of the new size (g_window_changed). A test copy kept off-screen only changes size. */
+volatile LONG g_window_changed;
+static int g_win_visible = 1;
+static void window_restyle(HWND h) {
+    const GfxOptions *go = gfx_options();
+    HMONITOR mon = MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi;
+    memset(&mi, 0, sizeof mi); mi.cbSize = sizeof mi;
+    if (!GetMonitorInfoA(mon, &mi)) return;
+    DWORD style = go->window_mode ? WS_POPUP : WS_OVERLAPPEDWINDOW;
+    RECT r;
+    if (go->window_mode) r = mi.rcMonitor;
+    else {
+        UINT dpi = dpi_of(mon, 1);
+        int cw = MulDiv(go->width, (int)dpi, 96), ch = MulDiv(go->height, (int)dpi, 96);
+        RECT a = {0, 0, cw, ch};
+        adjust_rect(&a, style, dpi_of(mon, 0));
+        int w = a.right - a.left, hh = a.bottom - a.top, ww = mi.rcWork.right - mi.rcWork.left, wh = mi.rcWork.bottom - mi.rcWork.top;
+        r.left = mi.rcWork.left + (ww > w ? (ww - w) / 2 : 0); r.top = mi.rcWork.top + (wh > hh ? (wh - hh) / 2 : 0);
+        r.right = r.left + w; r.bottom = r.top + hh;
+    }
+    if (!g_win_visible) { RECT now; GetWindowRect(h, &now); OffsetRect(&r, now.left - r.left, now.top - r.top); }
+    SetWindowLongPtrA(h, GWL_STYLE, (LONG_PTR)(style | (IsWindowVisible(h) ? WS_VISIBLE : 0)));
+    SetWindowPos(h, go->window_mode == 2 ? HWND_TOPMOST : HWND_NOTOPMOST, r.left, r.top, r.right - r.left, r.bottom - r.top,
+                 SWP_FRAMECHANGED | SWP_NOACTIVATE | (g_win_visible ? SWP_SHOWWINDOW : 0));
+    RECT c; GetClientRect(h, &c);
+    InterlockedExchange(&g_window_changed, 1);
+    mouse_update(h);
+    printf("display: window %s, client %ldx%ld now\n", go->window_mode == 2 ? "fullscreen (borderless, topmost)" : go->window_mode ? "borderless" : "windowed", c.right, c.bottom);
+}
 static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l) {
     if (m == 0x02E0) {                               /* WM_DPICHANGED (finding 131): a window moved to a monitor of another scaling */
         if (!gfx_options()->window_mode) { const RECT *s = (const RECT *)l; SetWindowPos(h, NULL, s->left, s->top, s->right - s->left, s->bottom - s->top, SWP_NOZORDER | SWP_NOACTIVATE); }
@@ -368,6 +410,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l) {
         mouse_update(h);
     }
     if (m == WM_KEYDOWN && w == VK_ESCAPE && g_mouse_grab && !fills_monitor(h)) { g_mouse_grab = 0; mouse_update(h); }
+    if (m == WM_APP + 8) { window_restyle(h); return 0; }      /* [mpj] the PC menu's Display mode / Window size, at once */
     if (m == WM_APP + 7 || m == WM_ACTIVATE || m == WM_SIZE || m == WM_MOVE) { mouse_update(h); if (m == WM_APP + 7) return 0; }
     if (m == WM_SETCURSOR && g_mouse_want && g_mouse_grab && LOWORD(l) == HTCLIENT && GetForegroundWindow() == h) { SetCursor(NULL); return TRUE; }
     if (m == WM_CLOSE) {                             /* the exit request: nn::oe decides (nnmisc.c oe_exit_request) whether the game ends now or after its exit-request handling section */
@@ -419,6 +462,7 @@ static DWORD WINAPI window_thread(LPVOID arg) {
     const char *base = strrchr(exe, '\\') ? strrchr(exe, '\\') + 1 : exe, *show = getenv("WT_SHOW");
     int visible = show ? atoi(show) != 0 : !_stricmp(base, "witch-time-game.exe") || !_stricmp(base, "mpj.exe");   /* [Recomps#1] our exe: on screen (WT_SHOW=0 hides); [mpj] mpj.exe too (tools/iterate.sh sets WT_SHOW=0) */
     snprintf(g_title, sizeof g_title, "%s", getenv("WT_TITLE") ? getenv("WT_TITLE") : "MPJ Recomp");   /* [witchtime] window title; [mpj] ours */
+    g_win_visible = visible;
     if (visible)
         g_hwnd = CreateWindowExA(go->window_mode == 2 ? WS_EX_TOPMOST : 0, wc.lpszClassName, g_title, style | WS_VISIBLE, px, py, r.right - r.left,
                                  r.bottom - r.top, NULL, NULL, wc.hInstance, NULL);
@@ -441,7 +485,7 @@ static DWORD WINAPI window_thread(LPVOID arg) {
     return 0;
 }
 
-int display_window_apply(void) { return 0; }      /* [witchtime] Windows: the PC menu's window changes apply at the next start (pcmenu.c says so) */
+int display_window_apply(void) { return g_hwnd && PostMessageA(g_hwnd, WM_APP + 8, 0, 0); }      /* [mpj] 2026-12-04: at once (window_restyle) */
 #else
 /* Linux: an SDL3 window with Vulkan (X11 or Wayland), its handle where the HWND goes (nvn_gl.c, nvn_vk.c), and the window
  * calls those files make on it (posix/win32_absent.h). Borderless and fullscreen are SDL's desktop fullscreen. Keys and

@@ -4,10 +4,12 @@
 
 <dump>: the game, extracted (exefs\\ and romfs\\), version 2.2.0. <data>: where the build goes (<data>\\work); default
 the recompdata folder beside MPJRecomp.exe. Prints one line per event for the launcher:
-    progress <0..1> <text>           (`progress 1 Already built`: this release already built from this copy)
+    progress <0..1> <text>           (`progress 1 Already built`: this game code already built from this copy;
+                                      `progress 1 Updated ...`: only the runtime changed, its files copied, no compile)
     wrong-input game <reason>        (exit 1: this copy cannot be used)
     error <text>                     (exit 1: the build failed)
-and writes <data>\\work\\gen\\bin\\.built last (the launcher's `done` file; it holds the build stamp: release, copy, options). Nothing is written outside <data>; nothing is
+and writes <data>\\work\\gen\\bin\\.built last (the launcher's `done` file; it holds the build stamp: what the game code is
+made from (a fingerprint of the translator, the headers, the HLE lists, the compiler), the copy, the options). Nothing is written outside <data>; nothing is
 downloaded; the game's files are only read.
 
 Layout of the release folder (tools\\make_release.ps1):
@@ -17,9 +19,10 @@ Layout of the release folder (tools\\make_release.ps1):
     builder\\system\\include\\    headers for the generated C;  builder\\system\\hle\\  overrides.txt, lookups.txt
     runtime\\                     mpj.exe, mpjrt.dll, libmpjrt.dll.a, the graphics / input / audio DLLs, SDL3, glslang
     toolchain\\llvm-mingw\\       clang + lld (x86_64), and the Python this runs on;  toolchain\\ninja.exe
-    VERSION                       the release version (make_release.ps1), part of the build stamp
+    VERSION                       the release version (make_release.ps1), written to .built (not compared)
 """
 import argparse
+import hashlib
 import os
 import re
 import shutil
@@ -103,26 +106,147 @@ def set_ini_dump(work, game):
         f.write("\n".join(lines) + "\n")
 
 
-def build_stamp(keep):
-    """What a build is made from: this release, the copy (its main's build id), the options. A build with the
-    same stamp is not made again (every new release runs the launcher's prepare step)."""
-    from translation.loader import pipeline
-    version = "dev"
+def release_version():
     if os.path.isfile(VERSION_FILE):
         with open(VERSION_FILE, encoding="utf-8") as f:
-            version = f.read().strip() or "dev"
+            return f.read().strip() or "dev"
+    return "dev"
+
+
+def code_fingerprint():
+    """What the game's translated code is made from: the translator, the headers it is compiled against, the HLE
+    lists (overrides.txt, lookups.txt: which functions are the runtime's) and the compiler. The runtime's own files
+    (runtime\\: mpj.exe, mpjrt.dll, the graphics / input / audio DLLs) are not part of it: a release that only changes
+    those needs no compile (they are copied; check_imports makes sure the built code still finds what it calls)."""
+    h = hashlib.sha256()
+    roots = [os.path.join(HERE, "translation"), os.path.join(HERE, "system", "include"), os.path.join(HERE, "system", "hle")]
+    for r in roots:
+        for d, dirs, files in os.walk(r):
+            dirs[:] = sorted(x for x in dirs if x != "__pycache__")
+            for n in sorted(files):
+                if n.endswith((".pyc", ".pyo")):
+                    continue
+                p = os.path.join(d, n)
+                h.update(os.path.relpath(p, HERE).replace("\\", "/").encode("utf-8") + b"\0")
+                with open(p, "rb") as f:
+                    h.update(f.read().replace(b"\r\n", b"\n"))      # the same text with either line end
+                h.update(b"\0")
+    h.update(b"clang %d" % (os.path.getsize(CLANG) if os.path.isfile(CLANG) else 0))
+    return h.hexdigest()[:24]
+
+
+def build_stamp(keep):
+    """What a build is made from: the game code's fingerprint, the copy (its main's build id), the options. A build
+    with the same stamp is not made again; every new release runs the launcher's prepare step, which then only copies
+    the new runtime when the stamp is the same."""
+    from translation.loader import pipeline
     # the copy's folder is not part of it: the same build id builds the same game (the game still reads romfs from the
     # folder at run time: mpj.ini's dump line is set on every run)
-    return ["release %s" % version, "main %s" % pipeline.EXPECTED_MAIN_BUILD_ID, "keep %d" % bool(keep)]
+    return ["code %s" % code_fingerprint(), "main %s" % pipeline.EXPECTED_MAIN_BUILD_ID, "keep %d" % bool(keep)]
 
 
 def read_stamp(done):
-    """The stamp lines of an earlier build's .built (None: no finished build)."""
+    """The stamp lines of an earlier build's .built (None: no finished build). The release and built lines are notes."""
     try:
         with open(done, encoding="utf-8", errors="replace") as f:
-            return [l for l in f.read().splitlines() if l and not l.startswith("built ")]
+            return [l for l in f.read().splitlines() if l and not l.startswith(("built ", "release "))]
     except OSError:
         return None
+
+
+def write_stamp(done, stamp, built=None):
+    if built is None:
+        built = time.strftime("%Y-%m-%d %H:%M")
+    with open(done, "w", encoding="utf-8") as f:
+        f.write("".join("%s\n" % l for l in stamp) + "release %s\n" % release_version() + "built %s\n" % built)
+
+
+# ------------------------------------------------------------------------------------------- PE exports / imports
+def _pe(path):
+    """(data, sections) of a PE file's headers and the directories needed here (read whole: the import / export tables
+    can sit anywhere)."""
+    import struct
+    with open(path, "rb") as f:
+        b = f.read()
+    pe = struct.unpack_from("<I", b, 0x3C)[0]
+    nsec, optsz = struct.unpack_from("<H", b, pe + 6)[0], struct.unpack_from("<H", b, pe + 20)[0]
+    opt = pe + 24
+    secs = []
+    for i in range(nsec):
+        s = opt + optsz + 40 * i
+        vsz, va, rsz, rptr = struct.unpack_from("<IIII", b, s + 8)
+        secs.append((va, max(vsz, rsz), rptr))
+    return b, opt, secs
+
+
+def _off(secs, rva):
+    for va, sz, ptr in secs:
+        if va <= rva < va + sz:
+            return rva - va + ptr
+    return None
+
+
+def _cstr(b, o):
+    return b[o:b.index(b"\0", o)].decode("ascii", "replace")
+
+
+def pe_exports(path):
+    import struct
+    b, opt, secs = _pe(path)
+    rva = struct.unpack_from("<I", b, opt + 112)[0]               # PE32+: data directory 0 (exports)
+    o = _off(secs, rva) if rva else None
+    if o is None:
+        return set()
+    n, names = struct.unpack_from("<I", b, o + 24)[0], struct.unpack_from("<I", b, o + 32)[0]
+    no = _off(secs, names)
+    return {_cstr(b, _off(secs, struct.unpack_from("<I", b, no + 4 * i)[0])) for i in range(n)}
+
+
+def pe_imports_from(path, dll):
+    """The names path imports from dll (by name; ordinals are not used by the import libraries here)."""
+    import struct
+    b, opt, secs = _pe(path)
+    rva = struct.unpack_from("<I", b, opt + 120)[0]               # data directory 1 (imports)
+    o = _off(secs, rva) if rva else None
+    out = set()
+    while o is not None:
+        ilt, _, _, name, iat = struct.unpack_from("<IIIII", b, o)
+        if not name:
+            break
+        if _cstr(b, _off(secs, name)).lower() == dll.lower():
+            t = _off(secs, ilt or iat)
+            while True:
+                e = struct.unpack_from("<Q", b, t)[0]
+                if not e:
+                    break
+                if not e >> 63:
+                    out.add(_cstr(b, _off(secs, e & 0x7FFFFFFF) + 2))
+                t += 8
+        o += 20
+    return out
+
+
+def check_imports(binr):
+    """The names the built game code calls in mpjrt.dll that the new runtime's mpjrt.dll no longer has (empty: fine)."""
+    have = pe_exports(os.path.join(RUNTIME, "mpjrt.dll"))
+    missing = set()
+    for n in os.listdir(binr):
+        if n.lower().endswith(".dll") and not os.path.isfile(os.path.join(RUNTIME, n)):
+            missing |= pe_imports_from(os.path.join(binr, n), "mpjrt.dll") - have
+    return missing
+
+
+def runtime_update(binr):
+    """Copies the release's runtime files that differ from the built ones; returns how many."""
+    import filecmp
+    n = 0
+    for f in os.listdir(RUNTIME):
+        if f.lower().endswith((".dll", ".exe")):
+            src, dst = os.path.join(RUNTIME, f), os.path.join(binr, f)
+            if not (os.path.isfile(dst) and filecmp.cmp(src, dst, shallow=False)):
+                shutil.copy2(src, dst)
+                n += 1
+    return n
 
 
 def time_left(done, total, elapsed):
@@ -183,8 +307,16 @@ def main():
     stamp = build_stamp(a.keep)
     if read_stamp(done) == stamp and os.path.isfile(os.path.join(binr, "mpj.exe")):
         set_ini_dump(work, game)                          # the copy may have moved
-        progress(1.0, "Already built")
-        return
+        missing = check_imports(binr)
+        if not missing:
+            n = runtime_update(binr)
+            with open(done, encoding="utf-8", errors="replace") as f:
+                was = [l[6:] for l in f.read().splitlines() if l.startswith("built ")]
+            write_stamp(done, stamp, was[0] if was else None)      # the release line follows; the build time stays
+            progress(1.0, "Updated: %d runtime file(s) copied, no rebuild needed" % n if n else "Already built")
+            return
+        say("log", "the new runtime lacks %d function(s) the built game code calls (%s): building again"
+            % (len(missing), ", ".join(sorted(missing)[:5])))
     os.makedirs(binr, exist_ok=True)
     if os.path.exists(done):
         os.remove(done)                                   # rebuilding: not done until this run finishes
@@ -214,8 +346,7 @@ def main():
             if n.endswith(".dll.a"):
                 os.remove(os.path.join(binr, n))
         shutil.rmtree(os.path.join(work, "elf"), ignore_errors=True)
-    with open(done, "w", encoding="utf-8") as f:
-        f.write("".join("%s\n" % l for l in stamp) + "built %s\n" % time.strftime("%Y-%m-%d %H:%M"))
+    write_stamp(done, stamp)
     progress(1.0, "done")
 
 

@@ -15,6 +15,7 @@
 #include <SDL3/SDL.h>
 #include "nnpad.h"
 #include "rebind.h"
+#include "kb_names.h"                         /* [mpj] the [keyboard] keys and key names (shared with pcmenu.c and the launcher) */
 
 #define MAXDEV 16
 #define MAXCFG 64
@@ -38,6 +39,7 @@ typedef struct {
     int kb_vk[KB_N];                    /* [Recomps#1] up to two keys per binding: vk | vk2 << 8 */
     int mouse_cam, mouse_inv;           /* [Recomps#1] [keyboard] mouse_camera (default on), mouse_invert_y */
     float mouse_sens;                   /* [Recomps#1] [keyboard] mouse_sensitivity (default 1.0) */
+    int mswing;                         /* [mpj] 2026-12-04: [general] motion_swing_pad, a Pro bit (default 5, the right stick press); -1 none */
     int prompts;                        /* [Recomps#1] [general] button_prompts: 0 auto, 1 switch, 2 playstation, 3 xbox */
     int menu_swap;                      /* [witchtime] [general] swap_confirm */
     unsigned char bind[9][16];          /* [mpj] [general] bind_buttons (0: every player), bind_buttons_p1..p8 (1..8: that player's own) */
@@ -58,18 +60,8 @@ static const char *const g_gpbtn[] = {"south", "east", "west", "north", "back", 
     "dpup", "dpdown", "dpleft", "dpright", "misc1", "rightpaddle1", "leftpaddle1", "rightpaddle2", "leftpaddle2", "touchpad", "misc2", "misc3", "misc4", "misc5", "misc6"};
 static const char *const g_gpax[6] = {"leftx", "lefty", "rightx", "righty", "lefttrigger", "righttrigger"};
 static const char *const g_stk[4] = {"LX", "LY", "RX", "RY"};
-static const char *const g_kbn[KB_N] = {"A", "B", "X", "Y", "STICK_L", "STICK_R", "L", "R", "ZL", "ZR", "PLUS", "MINUS", "LEFT", "UP", "RIGHT", "DOWN",
-    "LSTICK_LEFT", "LSTICK_UP", "LSTICK_RIGHT", "LSTICK_DOWN", "RSTICK_LEFT", "RSTICK_UP", "RSTICK_RIGHT", "RSTICK_DOWN", "WALK"};
-/* [witchtime] the default layout for Bayonetta 3, by the game's own controller page (Options, Controller, Type A): X punch,
- * A kick / confirm, B jump / back, Y shoot, ZL Demon Slave, L weapon switch, ZR dodge, R stance change, right stick press
- * camera / lock-on, left stick press waypoint, D-pad left / up / right Demon Select, down taunt, Minus subscreen, Plus pause.
- * X = left mouse, A = right mouse or Enter, B = Space or Backspace, Y = E, ZL = Q or mouse 4, L = R, ZR = left Shift, R = F,
- * STICK_R = middle mouse or V, STICK_L = C, D-pad = the arrows or 1 2 3 (demons) and T (taunt), Minus = Tab, Plus = Esc,
- * left stick = W A S D (walk: left Ctrl), right stick = I J K L and the mouse */
-#define KB2(a, b) ((a) | (b) << 8)
-static const int g_kb_default[KB_N] = {KB2(VK_RBUTTON, VK_RETURN), KB2(VK_SPACE, VK_BACK), VK_LBUTTON, 'E', 'C', KB2(VK_MBUTTON, 'V'),
-    'R', 'F', KB2('Q', VK_XBUTTON1), VK_LSHIFT, VK_ESCAPE, VK_TAB, KB2(VK_LEFT, '1'), KB2(VK_UP, '2'), KB2(VK_RIGHT, '3'), KB2(VK_DOWN, 'T'),
-    'A', 'W', 'D', 'S', 'J', 'I', 'L', 'K', VK_LCONTROL};
+#define g_kbn kb_bind_key                    /* [mpj] kb_names.h (the old Bayonetta 3 notes on the defaults are gone) */
+#define g_kb_default kb_bind_default
 
 static CRITICAL_SECTION g_cs;
 static volatile LONG g_cs_ready;
@@ -140,8 +132,7 @@ static const char *const g_default_ini =
 "; controllers.ini: pads and keyboard for the native build (read by nnpad_sdl.c; reloaded within a second of being saved).\r\n"
 "; Lines starting with ; or # are comments. Names are not case sensitive. Delete this file to get it written again.\r\n"
 ";\r\n"
-"; Find out what SDL sees:       witch-time-game --pad-test       (devices, GUIDs, live button names)\r\n"
-"; Map a pad by pressing keys:   witch-time-game --pad-map 1      (player 1; writes a [device <GUID>] section below)\r\n"
+"; The game's F1 menu sets most of this file (Controls, Keyboard and Players): you rarely need to edit it by hand.\r\n"
 ";\r\n"
 "; Pro Controller buttons: A B X Y STICK_L STICK_R L R ZL ZR PLUS MINUS LEFT UP RIGHT DOWN\r\n"
 "; Sources on a pad SDL has a mapping for: south east west north back guide start leftstick rightstick leftshoulder\r\n"
@@ -180,59 +171,48 @@ static const char *const g_default_ini =
 "; Which input the game takes: both (pads and the keyboard + mouse, merged), keyboard (pads are ignored), controller (the\r\n"
 ";   keyboard and mouse are ignored). The keyboard part takes effect when the game starts, the pads part at once.\r\n"
 "input = both\r\n"
-"; Devices that must never be used (GUIDs from --pad-test; e.g. a keyboard receiver that presents itself as a joystick). One line per device:\r\n"
+"; Devices that must never be used (GUIDs as the F1 menu's Players page writes them to [players]; e.g. a keyboard receiver that presents itself as a joystick). One line per device:\r\n"
 "; ignore = 03000000efbe00006d04000000000000\r\n"
 "\r\n"
 "[players]\r\n"
 "; Which device is player 1..8: auto (first free slot when it connects; a pad that comes back gets its old slot if free),\r\n"
-"; a device GUID (from --pad-test; that slot is kept for that device) or none (nobody uses the slot).\r\n"
+"; a device GUID (the F1 menu's Players page writes it; that slot is kept for that device) or none (nobody uses the slot).\r\n"
 "player1 = auto\r\nplayer2 = auto\r\nplayer3 = auto\r\nplayer4 = auto\r\nplayer5 = auto\r\nplayer6 = auto\r\nplayer7 = auto\r\nplayer8 = auto\r\n"
 "\r\n"
 "[keyboard]\r\n"
-"; auto = player 1, together with player 1's pad (Bayonetta 3 is a one-player game: it reads only player 1); 1..8 = that\r\n"
-"; player (merged with the pad of that player); none = no keyboard.\r\n"
+"; auto = player 1, together with player 1's pad; 1..8 = that player (merged with the pad of that player); none = no keyboard.\r\n"
 "; The environment variable WT_KEYBOARD_PLAYER (0 = none, 1..8) overrides this line. The keyboard counts only while the game window has the focus.\r\n"
 "player = auto\r\n"
-"; Keys: a letter or digit, LEFT UP RIGHT DOWN ENTER BACKSPACE SPACE TAB ESC SHIFT CTRL ALT LSHIFT RSHIFT LCTRL RCTRL LALT RALT F1..F12,\r\n"
-"; NUM0..NUM9, MOUSE1..MOUSE5 (left, right, middle, back, forward), or 0x<virtual key code>; none = unbound. Two keys for one\r\n"
-"; button: separated by a comma (A = MOUSE2, ENTER). Pad and keyboard work at the same time (no switch needed). The Pro buttons\r\n"
-"; as Bayonetta 3 uses them (the game's Options, Controller page, Type A; another Type there changes them on top of these):\r\n"
-"X = MOUSE1\r\n"
-"; punch\r\n"
+"; Keys (the F1 menu's Keyboard page sets them: pick a row, press the new key): a letter or digit, LEFT UP RIGHT DOWN ENTER\r\n"
+"; BACKSPACE SPACE TAB ESC SHIFT CTRL ALT LSHIFT RSHIFT LCTRL RCTRL LALT RALT F1..F12, NUM0..NUM9, MOUSE1..MOUSE5 (left, right,\r\n"
+"; middle, back, forward), or 0x<virtual key code>; none = unbound. Two keys for one button: separated by a comma\r\n"
+"; (A = MOUSE2, ENTER). Pad and keyboard work at the same time (no switch needed). Each line is the Switch button it presses.\r\n"
+"; A: confirm, hit the dice block. B: back, cancel. The others: as the game's own button help says.\r\n"
 "A = MOUSE2, ENTER\r\n"
-"; kick; confirm in menus\r\n"
 "B = SPACE, BACKSPACE\r\n"
-"; jump; back in menus\r\n"
+"X = MOUSE1\r\n"
 "Y = E\r\n"
-"; shoot (hold)\r\n"
-"ZR = LSHIFT\r\n"
-"; dodge\r\n"
-"ZL = Q, MOUSE4\r\n"
-"; Demon Slave (hold, with the attack keys)\r\n"
-"L = R\r\n"
-"; weapon switch\r\n"
-"R = F\r\n"
-"; stance change\r\n"
-"STICK_R = MOUSE3, V\r\n"
-"; camera / lock-on\r\n"
-"STICK_L = C\r\n"
-"; waypoint\r\n"
-"PLUS = ESC\r\n"
-"; pause (also lets the mouse go)\r\n"
-"MINUS = TAB\r\n"
-"; subscreen\r\n"
-"; D-pad: left / up / right = Demon Select, down = taunt; moves in menus\r\n"
+"; Shoulder buttons and triggers\r\n"
+"L = R\r\nR = F\r\nZL = Q, MOUSE4\r\nZR = LSHIFT\r\n"
+"; Stick presses\r\n"
+"STICK_L = C\r\nSTICK_R = MOUSE3, V\r\n"
+"; Plus (pause; Esc also lets the mouse go) and Minus\r\n"
+"PLUS = ESC\r\nMINUS = TAB\r\n"
+"; D-pad\r\n"
 "LEFT = LEFT, 1\r\nUP = UP, 2\r\nRIGHT = RIGHT, 3\r\nDOWN = DOWN, T\r\n"
-"; Left stick (moving; the menus too). A diagonal is as long as a straight push; WALK held = 0.4 of the travel (walking).\r\n"
+"; Left stick (moving; the menus too). A diagonal is as long as a straight push. WALK: not used in this game.\r\n"
 "LSTICK_LEFT = A\r\nLSTICK_UP = W\r\nLSTICK_RIGHT = D\r\nLSTICK_DOWN = S\r\nWALK = LCTRL\r\n"
-"; Right stick (the camera) from keys; the mouse moves it too\r\n"
+"; Motion (the emulated Joy-Con of the tilting and swinging minigames; the F1 menu's Button bindings, Motion). These may\r\n"
+"; share keys with the lines above. A controller's swing button: [general] motion_swing_pad (default STICK_R).\r\n"
+"MOTION_LEFT = J\r\nMOTION_UP = I\r\nMOTION_RIGHT = L\r\nMOTION_DOWN = K\r\nMOTION_SWING = MOUSE3, V\r\n"
+"; Right stick (the camera, and the emulated motion's tilt) from keys; the mouse moves it too\r\n"
 "RSTICK_LEFT = J\r\nRSTICK_UP = I\r\nRSTICK_RIGHT = L\r\nRSTICK_DOWN = K\r\n"
 "; The mouse moves the camera (the right stick) once you click into the game (borderless / fullscreen: at once): the cursor\r\n"
 "; is hidden and kept in the window (the capturing click is not passed to the game); Esc (pause) or Alt+Tab lets it go.\r\n"
 "; mouse_sensitivity: 1.0 = full stick at 1200 counts a second (a brisk move); mouse_invert_y = on: mouse up = camera down.\r\n"
 "mouse_camera = on\r\nmouse_sensitivity = 1.0\r\nmouse_invert_y = off\r\n"
 "\r\n"
-"; Per device (GUID from --pad-test). Every key is optional; what is missing falls back to [general] and the built-in default:\r\n"
+"; Per device (the GUID as in [players]). Every key is optional; what is missing falls back to [general] and the built-in default:\r\n"
 "; [device 03000000de280000ff11000000007801]\r\n"
 "; name = Example pad\r\n"
 "; layout = labels            ; positional | labels | auto\r\n"
@@ -260,37 +240,10 @@ static void cfg_defaults(Cfg *c) {
     c->kb_player = -2;
     memcpy(c->kb_vk, g_kb_default, sizeof c->kb_vk);
     c->mouse_cam = 1; c->mouse_sens = 1.0f;
+    c->mswing = 5;
 }
-static int parse_vk1(const char *t) {
-    char b[24];
-    snprintf(b, sizeof b, "%s", t);
-    while (b[0] == ' ' || b[0] == '\t') memmove(b, b + 1, strlen(b));
-    for (char *p = b + strlen(b); p > b && (p[-1] == ' ' || p[-1] == '\t' || p[-1] == '\r' || p[-1] == '\n'); ) *--p = 0;
-    if (!b[0] || !_stricmp(b, "none")) return 0;
-    if (b[1] == 0) { char ch = b[0]; if (ch >= 'a' && ch <= 'z') ch -= 32; return ch; }
-    if (!_stricmp(b, "LEFT")) return VK_LEFT; if (!_stricmp(b, "UP")) return VK_UP;
-    if (!_stricmp(b, "RIGHT")) return VK_RIGHT; if (!_stricmp(b, "DOWN")) return VK_DOWN;
-    if (!_stricmp(b, "ENTER") || !_stricmp(b, "RETURN")) return VK_RETURN; if (!_stricmp(b, "BACKSPACE")) return VK_BACK;      /* [witchtime] RETURN, ESCAPE: SDL's names */
-    if (!_stricmp(b, "SPACE")) return VK_SPACE; if (!_stricmp(b, "TAB")) return VK_TAB; if (!_stricmp(b, "ESC") || !_stricmp(b, "ESCAPE")) return VK_ESCAPE;
-    if (!_stricmp(b, "SHIFT")) return VK_SHIFT; if (!_stricmp(b, "CTRL")) return VK_CONTROL; if (!_stricmp(b, "ALT")) return VK_MENU;
-    /* [Recomps#1] the mouse buttons and the left / right modifier keys */
-    if (!_strnicmp(b, "MOUSE", 5) && b[5] >= '1' && b[5] <= '5' && !b[6]) { static const int mb[5] = {VK_LBUTTON, VK_RBUTTON, VK_MBUTTON, VK_XBUTTON1, VK_XBUTTON2}; return mb[b[5] - '1']; }
-    if (!_stricmp(b, "LSHIFT")) return VK_LSHIFT; if (!_stricmp(b, "RSHIFT")) return VK_RSHIFT;
-    if (!_stricmp(b, "LCTRL")) return VK_LCONTROL; if (!_stricmp(b, "RCTRL")) return VK_RCONTROL;
-    if (!_stricmp(b, "LALT")) return VK_LMENU; if (!_stricmp(b, "RALT")) return VK_RMENU;
-    if ((b[0] == 'F' || b[0] == 'f') && atoi(b + 1) >= 1 && atoi(b + 1) <= 12) return VK_F1 + atoi(b + 1) - 1;
-    if (!_strnicmp(b, "NUM", 3) && b[3] >= '0' && b[3] <= '9') return VK_NUMPAD0 + b[3] - '0';
-    if (b[0] == '0' && (b[1] == 'x' || b[1] == 'X')) return (int)strtol(b, NULL, 16);
-    return 0;
-}
-static int parse_vk(const char *t) {           /* [Recomps#1] one key, or two separated by a comma ("E, MOUSE3"): vk | vk2 << 8 */
-    char b[48];
-    snprintf(b, sizeof b, "%s", t);
-    char *c = strchr(b, ',');
-    if (!c) return parse_vk1(b);
-    *c = 0;
-    return parse_vk1(b) | parse_vk1(c + 1) << 8;
-}
+#define parse_vk1 kb_parse_vk1                /* [mpj] kb_names.h */
+#define parse_vk kb_parse_vk
 static int parse_bool(const char *v) { return !(_stricmp(v, "off") && _stricmp(v, "0") && _stricmp(v, "no") && _stricmp(v, "false")) ? 0 : 1; }
 
 static DevCfg *cfg_find(Cfg *c, const char *guid, int create) {
@@ -374,6 +327,10 @@ static void cfg_parse(Cfg *c, char *text) {
         else if (sect == 1 && !_stricmp(key, "button_prompts"))                                /* [Recomps#1] */
             c->prompts = prompts_value(val);
         else if (sect == 1 && !_stricmp(key, "swap_confirm")) c->menu_swap = !_stricmp(val, "on");
+        else if (sect == 1 && !_stricmp(key, "motion_swing_pad")) {                           /* [mpj] 2026-12-04 */
+            c->mswing = -1;
+            for (int b = 0; b < 16; b++) if (!_stricmp(val, g_pro[b])) c->mswing = b;
+        }
         else if (sect == 1 && (!_stricmp(key, "bind_bayonetta") || !_stricmp(key, "bind_buttons") ||
                                (!_strnicmp(key, "bind_buttons_p", 14) && key[14] >= '1' && key[14] <= '8' && !key[15]))) {      /* [mpj] M10 A3: ch 0 every player, 1..8 one player */
             int ch = _strnicmp(key, "bind_buttons_p", 14) ? 0 : key[14] - '0';
@@ -445,6 +402,7 @@ static void cfg_load(int first) {                 /* lock held */
     strcpy(n.path, g_cfg.path);
     n.mtime = mt;
     for (int i = 0; i < KB_N; i++) for (int j = i + 1; j < KB_N; j++) for (int k = 0; k < 4; k++) {     /* [witchtime] a key that does two things */
+        if ((i >= KB_MOTION) != (j >= KB_MOTION)) continue;      /* [mpj] the motion keys may share keys with the others */
         int x = n.kb_vk[i] >> (k & 1) * 8 & 0xff;
         if (x && x == (n.kb_vk[j] >> (k >> 1) * 8 & 0xff)) say("nn::pad: [keyboard] key 0x%02x is bound to both %s and %s\n", x, g_kbn[i], g_kbn[j]);
     }
@@ -806,37 +764,45 @@ const char *nnpad_prompts_setting(void) {
     lock(); if (!g_cfg.path[0]) cfg_load(1); const char *s = g_prompts_name[g_cfg.prompts]; unlock();
     return s;
 }
-static int cfg_key_set(const char *key, const char *val) {      /* lock held */
+/* [mpj] 2026-12-04: the key in its own section (sect: "general", "players", "keyboard"): only that section's line is
+ * changed (the [keyboard] keys A, B, L ... are short and must not meet another section's), and a missing key goes under
+ * the section's line (the section at the end when the file has none) */
+static int cfg_sect_set(const char *sect, const char *key, const char *val) {      /* lock held */
     if (!g_cfg.path[0]) cfg_load(1);
-    size_t len = 0, done = 0, kn = strlen(key);
+    size_t len = 0, done = 0, kn = strlen(key), sn = strlen(sect);
     char *b = read_file(g_cfg.path, &len), tmp[MAX_PATH + 8];
     snprintf(tmp, sizeof tmp, "%s.tmp", g_cfg.path);
     FILE *f = fopen(tmp, "wb");
     int ok = f != NULL, have = 0;
-    /* [mpj] M10 A3: a key the file does not have yet goes under its [general] line (not a new [general] at the end each time) */
-    for (int pass = 0; pass < 2; pass++)
+    /* [mpj] M10 A3: a key the file does not have yet goes under its section's line (not a new section at the end each time) */
+    for (int pass = 0; pass < 2; pass++) {
+    int in = 0;
     for (size_t s = 0; f && b && s < len; ) {
         size_t e = s, k = s;
         while (e < len && b[e] != '\n') e++;
         if (e < len) e++;
         while (k < e && (b[k] == ' ' || b[k] == '\t')) k++;
-        int is_key = e - k > kn && !_strnicmp(b + k, key, kn) && (b[k + kn] == ' ' || b[k + kn] == '\t' || b[k + kn] == '=');
+        int head = e - k > sn + 1 && b[k] == '[' && !_strnicmp(b + k + 1, sect, sn) && b[k + 1 + sn] == ']';
+        if (k < e && b[k] == '[') in = head;
+        int is_key = in && e - k > kn && !_strnicmp(b + k, key, kn) && (b[k + kn] == ' ' || b[k + kn] == '\t' || b[k + kn] == '=');
         if (pass == 0) { have |= is_key; s = e; continue; }
         if (!done && is_key) {
             fprintf(f, "%s = %s%s", key, val, b[e - 1] != '\n' ? "" : e - s > 1 && b[e - 2] == '\r' ? "\r\n" : "\n");
             done = 1;
         } else {
             fwrite(b + s, 1, e - s, f);
-            if (!have && !done && e - k >= 9 && !_strnicmp(b + k, "[general]", 9) && b[e - 1] == '\n') { fprintf(f, "%s = %s\r\n", key, val); done = 1; }
+            if (!have && !done && head && b[e - 1] == '\n') { fprintf(f, "%s = %s\r\n", key, val); done = 1; }
         }
         s = e;
     }
+    }
     free(b);
-    if (f) { if (!done) fprintf(f, "\r\n[general]\r\n%s = %s\r\n", key, val); ok = !fclose(f); }
+    if (f) { if (!done) fprintf(f, "\r\n[%s]\r\n%s = %s\r\n", sect, key, val); ok = !fclose(f); }
     if (ok) ok = MoveFileExA(tmp, g_cfg.path, MOVEFILE_REPLACE_EXISTING) != 0;
     if (!ok) DeleteFileA(tmp);
     return ok;
 }
+static int cfg_key_set(const char *key, const char *val) { return cfg_sect_set("general", key, val); }      /* lock held */
 int nnpad_prompts_set(const char *val) {
     lock();
     int ok = cfg_key_set("button_prompts", val);
@@ -913,7 +879,7 @@ int nnpad_slot_set(int p, const char *val) {        /* written to [players]; the
     char k[16];
     if (p < 0 || p > 7) return 0;
     snprintf(k, sizeof k, "player%d", p + 1);
-    lock(); int ok = cfg_key_set(k, val); unlock();
+    lock(); int ok = cfg_sect_set("players", k, val); unlock();
     nnpad_poll(1);
     return ok;
 }
@@ -925,7 +891,86 @@ const char *nnpad_kb_setting(void) {                /* [keyboard] player: auto, 
     unlock();
     return v;
 }
-int nnpad_kb_set(const char *val) { lock(); int ok = cfg_key_set("player", val); unlock(); return ok; }
+int nnpad_kb_set(const char *val) { lock(); int ok = cfg_sect_set("keyboard", "player", val); unlock(); return ok; }
+/* [mpj] 2026-12-04, the F1 menu's Controls and Keyboard pages: [general] input (both / keyboard / controller: at once, the
+ * keyboard's player is worked out again), a [keyboard] binding (idx as nnpad_kb_vk; 0 = none), every binding back to the
+ * default, and the [keyboard] mouse lines (mouse_camera, mouse_sensitivity, mouse_invert_y). Each is written to
+ * controllers.ini and counts at once. */
+const char *nnpad_input_setting(void) {
+    lock(); if (!g_cfg.path[0]) cfg_load(1); int v = g_cfg.input; unlock();
+    return v == 1 ? "keyboard" : v == 2 ? "controller" : "both";
+}
+int nnpad_input_set(const char *val) {
+    lock();
+    int ok = cfg_key_set("input", val);
+    if (ok) { g_cfg.input = !_stricmp(val, "keyboard") ? 1 : !_stricmp(val, "controller") ? 2 : 0; g_kb_slot = -3; }
+    unlock();
+    return ok;
+}
+static int kb_write(int idx, int v) {                /* lock held */
+    char t[64];
+    kb_bind_text(v, 0, t, sizeof t);
+    int ok = cfg_sect_set("keyboard", g_kbn[idx], t);
+    if (ok) g_cfg.kb_vk[idx] = v;
+    return ok;
+}
+int nnpad_kb_key_set(int idx, int vk) {              /* a new key: a binding that had it gets this one's old key (kb_assign) */
+    if (idx < 0 || idx >= KB_N) return 0;
+    lock(); if (!g_cfg.path[0]) cfg_load(1);
+    int b[KB_N], ok = 1;
+    memcpy(b, g_cfg.kb_vk, sizeof b);
+    kb_assign(b, idx, vk & 0xff);
+    for (int j = 0; j < KB_N && ok; j++) if (b[j] != g_cfg.kb_vk[j]) ok = kb_write(j, b[j]);
+    unlock();
+    return ok;
+}
+int nnpad_kb_defaults(void) {
+    lock(); if (!g_cfg.path[0]) cfg_load(1);
+    int ok = 1;
+    for (int j = 0; j < KB_MOTION && ok; j++) if (g_cfg.kb_vk[j] != g_kb_default[j]) ok = kb_write(j, g_kb_default[j]);
+    unlock();
+    return ok;
+}
+/* [mpj] 2026-12-04, Button bindings, Motion: its keys back to their defaults; the controller's swing button (a Pro bit, as
+ * the pad reports it, before the button layout; -1 none), [general] motion_swing_pad */
+int nnpad_kb_motion_defaults(void) {
+    lock(); if (!g_cfg.path[0]) cfg_load(1);
+    int ok = 1;
+    for (int j = KB_MOTION; j < KB_N && ok; j++) if (g_cfg.kb_vk[j] != g_kb_default[j]) ok = kb_write(j, g_kb_default[j]);
+    unlock();
+    return ok;
+}
+int nnpad_motion_swing_pad(void) {
+    if (!g_inited) { lock(); if (!g_cfg.path[0]) cfg_load(1); unlock(); }
+    return g_cfg.mswing;
+}
+int nnpad_motion_swing_pad_set(int bit) {
+    lock(); if (!g_cfg.path[0]) cfg_load(1);
+    int ok = cfg_key_set("motion_swing_pad", bit >= 0 && bit < 16 ? g_pro[bit] : "none");
+    if (ok) g_cfg.mswing = bit >= 0 && bit < 16 ? bit : -1;
+    unlock();
+    return ok;
+}
+int nnpad_kb_key_name(int v, char *out, int n) { kb_bind_text(v, 1, out, (size_t)n); return 1; }      /* "Right mouse / Enter" */
+const char *nnpad_kb_opt(const char *key) {
+    static char v[16];
+    lock(); if (!g_cfg.path[0]) cfg_load(1);
+    if (!_stricmp(key, "mouse_camera")) snprintf(v, sizeof v, "%s", g_cfg.mouse_cam ? "on" : "off");
+    else if (!_stricmp(key, "mouse_invert_y")) snprintf(v, sizeof v, "%s", g_cfg.mouse_inv ? "on" : "off");
+    else if (!_stricmp(key, "mouse_sensitivity")) snprintf(v, sizeof v, "%g", g_cfg.mouse_sens);
+    else v[0] = 0;
+    unlock();
+    return v;
+}
+int nnpad_kb_opt_set(const char *key, const char *val) {
+    lock();
+    int ok = cfg_sect_set("keyboard", key, val);
+    if (ok && !_stricmp(key, "mouse_camera")) g_cfg.mouse_cam = parse_bool(val);
+    else if (ok && !_stricmp(key, "mouse_invert_y")) g_cfg.mouse_inv = parse_bool(val);
+    else if (ok && !_stricmp(key, "mouse_sensitivity")) { float f = (float)atof(val); if (f > 0.01f && f <= 20.0f) g_cfg.mouse_sens = f; }
+    unlock();
+    return ok;
+}
 
 static volatile int g_prompts_kb;                    /* the last device player 1 used was the keyboard */
 void nnpad_prompts_used(int keyboard) { g_prompts_kb = keyboard; }
@@ -1320,7 +1365,7 @@ int nnpad_selftest(const NnHidHooks *h) {
             h->key(vk, 1); h->state(0, &btn, st, &attr); h->key(vk, 0);
             if ((btn & 0xffff) != 1ull << b) { ok = 0; printf("    %s key %d: got %llx\n", g_kbn[b], k + 1, (unsigned long long)btn); }
         }
-        check(ok && nnpad_kb_vk(2) == VK_LBUTTON && (nnpad_kb_vk(0) & 0xff) == VK_RBUTTON, "default keys (controllers.ini as written): each bound key / mouse button gives exactly its Pro bit; punch X = left mouse, kick A = right mouse");
+        check(ok && nnpad_kb_vk(2) == VK_LBUTTON && (nnpad_kb_vk(0) & 0xff) == VK_RBUTTON, "default keys (controllers.ini as written): each bound key / mouse button gives exactly its Pro bit; X = left mouse, A = right mouse");
         h->key('W', 1); h->state(0, &btn, st, &attr);
         check(st[0] == 0 && st[1] == 32767 && (btn >> 17 & 1), "W: left stick full up (and its stick-as-button bit)");
         h->key('D', 1); h->state(0, &btn, st, &attr);
@@ -1361,7 +1406,7 @@ int nnpad_selftest(const NnHidHooks *h) {
         h->key(VK_XBUTTON2, 1); h->state(0, &btn, st, &attr); ok = ok && (btn & 0xffff) == 1ull << 9; h->key(VK_XBUTTON2, 0);
         h->key('O', 1); h->state(0, &btn, st, &attr); ok = ok && (btn & 0xffff) == 1ull << 9; h->key('O', 0);
         h->key('W', 1); h->key(VK_LCONTROL, 1); h->state(0, &btn, st, &attr); ok = ok && st[1] == 32767; h->key('W', 0); h->key(VK_LCONTROL, 0);
-        check(ok, "rebound in the file while running: X = U (left mouse no longer punches), ZR = MOUSE5 or O, WALK = none");
+        check(ok, "rebound in the file while running: X = U (left mouse no longer presses X), ZR = MOUSE5 or O, WALK = none");
         h->state(0, &btn, st, &attr); Sleep(20); h->mouse(6, 6); h->state(0, &btn, st, &attr);
         check(st[3] > 0 && st[2] > rx1 * 3 / 2, "mouse_invert_y = on: mouse down = stick up; mouse_sensitivity = 2: about twice the deflection");
         h->kb(0);

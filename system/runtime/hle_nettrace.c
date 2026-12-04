@@ -698,7 +698,7 @@ static int pia_local_guest(Ctx *c, const char *n) {
         }
     }
     if (!strcmp(n, "h:050a89883acd9555")) {
-        /* the local player's character (PlayerInfo +0x48, u16; Luigi 0x12 here, the next one 0x13: found by dumping
+        /* the local player's character (a u16 in the player record: found by dumping
          * with MPJ_DUMP_PLAYERINFO), given to the ldn link: the host sends it with its room offer, so the guest's room
          * list shows the host's real character (owner, 2026-11-27) */
         void mpj_ldn_set_local_chara(uint16_t);
@@ -805,10 +805,14 @@ static int pia_local_guest(Ctx *c, const char *n) {
 static void trace_call(Ctx *c) {
     static volatile LONG lines;
     net_dbrk();
-    const char *n = mpj_hostfn_current_name();
+    /* nm: the running function's name in the player's copy; n: its key (h: of a symbol name, or the f: key the runtime
+     * already reports), which every check below compares with (the source names keys only, publishing step 1) */
+    const char *nm = mpj_hostfn_current_name(), *n = nm;
+    char nk[24];
+    if (!(nm[0] && nm[1] == ':')) { mpj_name_key(nm, nk); n = nk; }
     uint64_t a;
-    void (*fn)(Ctx *) = (mpj_hle_addr_of_label(n, &a) || mpj_lookup_global(n, &a)) ? mpj_lookup_fn(a) : NULL;
-    if (!fn) mpj_fatal(c, "net trace: the lifted %s is missing", n);
+    void (*fn)(Ctx *) = (mpj_hle_addr_of_label(nm, &a) || mpj_lookup_global(nm, &a)) ? mpj_lookup_fn(a) : NULL;
+    if (!fn) mpj_fatal(c, "net trace: the lifted %s is missing", nm);
     uint64_t x[6], lr = c->x[30], x8 = c->x[8];
     for (int i = 0; i < 6; i++) x[i] = c->x[i];
     /* a call is logged when its (function, caller) pair is new or its result differs from last time: the game polls
@@ -818,8 +822,8 @@ static void trace_call(Ctx *c) {
     int slot = -1, fresh = 0;
     AcquireSRWLockExclusive(&sl);
     for (int i = 0; i < 512; i++) {
-        if (seen[i].used && seen[i].n == n && seen[i].lr == lr) { slot = i; break; }
-        if (!seen[i].used) { seen[i].used = 1; seen[i].n = n; seen[i].lr = lr; seen[i].last = ~0ull; slot = i; fresh = 1; break; }
+        if (seen[i].used && seen[i].n == nm && seen[i].lr == lr) { slot = i; break; }
+        if (!seen[i].used) { seen[i].used = 1; seen[i].n = nm; seen[i].lr = lr; seen[i].last = ~0ull; slot = i; fresh = 1; break; }
     }
     ReleaseSRWLockExclusive(&sl);
     if (strcmp(n, "f:10df4893bbfc58fc") == 0 && getenv("MPJ_NPLN_PROBE") && x[1] && mpj_mem_find(x[1])) {

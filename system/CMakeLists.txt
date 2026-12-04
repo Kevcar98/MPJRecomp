@@ -19,7 +19,7 @@ add_library(mpjrt SHARED
 set_target_properties(mpjrt PROPERTIES PREFIX "" OUTPUT_NAME mpjrt)
 target_include_directories(mpjrt PRIVATE include runtime runtime/eh)
 target_compile_options(mpjrt PRIVATE -O2 -Wall -Wno-unused-parameter -fno-strict-aliasing -mcx16)
-target_link_libraries(mpjrt PRIVATE bcrypt mfplat mfreadwrite mfuuid shlwapi ole32 ws2_32)
+target_link_libraries(mpjrt PRIVATE bcrypt mfplat mfreadwrite mfuuid shlwapi ole32 ws2_32 iphlpapi)
 
 add_executable(mpj launcher/main.c)
 target_link_libraries(mpj PRIVATE mpjrt)

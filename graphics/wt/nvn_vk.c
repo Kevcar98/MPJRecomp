@@ -556,10 +556,20 @@ static void wait_last_submit(void) {
     V.fence_pending = 0;
 }
 
+/* [mpj] 2026-12-04: the PC menu changed the window's mode or size (display.c window_restyle, Windows): the next present
+ * makes a swapchain of the new size, not waiting for the driver's OUT_OF_DATE (not every driver reports one on a resize) */
+#ifdef _WIN32
+extern volatile LONG g_window_changed;
+static int window_changed(void) { return InterlockedExchange(&g_window_changed, 0) != 0; }
+#else
+static int window_changed(void) { return 0; }
+#endif
+
 /* Clears the next swapchain image to one colour and presents it. Never waits for the display (see the present mode). */
 static void present_colour(const float rgba[4]) {
     if (!V.alive) return;
     wait_last_submit();
+    if (V.swapchain && window_changed()) { swapchain_destroy(); InterlockedIncrement64(&g_vk_recreated); }
     if (!V.swapchain && !swapchain_create()) { InterlockedIncrement64(&g_vk_skipped); return; }
     uint32_t index = 0;
     VkResult r = vkAcquireNextImageKHR(V.device, V.swapchain, 1000000000ull, V.acquired, NULL, &index);

@@ -18,6 +18,8 @@
  *   ScanFilter 0x60: NetworkId 0x20, u32 NetworkType +0x20, Bssid +0x24, Ssid +0x2A, u32 Flag +0x5C;  AddressEntry 0xC
  *   State: 0 None, 1 Initialized, 2 AccessPoint, 3 AccessPointCreated, 4 Station, 5 StationConnected, 6 Error */
 #include <winsock2.h>
+#include <ws2tcpip.h>
+#include <iphlpapi.h>
 #include <windows.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -263,15 +265,58 @@ static void link_start(void) {                             /* at Initialize, onc
     CreateThread(NULL, 0, link_thread, NULL, 0, NULL);
     LLOG("link: instance %d, control socket UDP %d, MAC 02:4d:50:4a:%02x:%02x", inst(), LINK_PORT + inst(), pc_id(), 1 + inst());
 }
-/* the probe targets: this PC's other instances, the LAN broadcast (every instance port: another PC runs instance 0
- * too), MPJ_LDN_PEERS (comma-separated IPv4 addresses: for virtual LANs such as ZeroTier / Radmin, where a broadcast may
- * not reach the other PC). MPJ_LDN_PEERS_ONLY=1 (test aid): MPJ_LDN_PEERS alone. */
+/* the subnet broadcast address of every network adapter that is up (home LAN, ZeroTier, Radmin, ...). Windows sends
+ * 255.255.255.255 out of one adapter only (the best route), so with a VPN or a virtual LAN next to the home network a
+ * search could miss the other PC; a directed broadcast (192.168.1.255) goes out of its own adapter. Point-to-point
+ * adapters (prefix /31, /32: e.g. a VPN tunnel) are skipped. Logged once. */
+static int adapter_broadcasts(uint32_t *out, int max) {
+    static int logged;
+    ULONG sz = 16384; IP_ADAPTER_ADDRESSES *aa = NULL; int n = 0;
+    for (int tries = 0; tries < 3; tries++) {
+        aa = (IP_ADAPTER_ADDRESSES *)malloc(sz);
+        if (!aa) return 0;
+        ULONG r = GetAdaptersAddresses(AF_INET, GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER, NULL, aa, &sz);
+        if (r == ERROR_SUCCESS) break;
+        free(aa); aa = NULL;
+        if (r != ERROR_BUFFER_OVERFLOW) return 0;
+    }
+    if (!aa) return 0;
+    for (IP_ADAPTER_ADDRESSES *a = aa; a; a = a->Next) {
+        if (a->OperStatus != IfOperStatusUp || a->IfType == IF_TYPE_SOFTWARE_LOOPBACK) continue;
+        for (IP_ADAPTER_UNICAST_ADDRESS *u = a->FirstUnicastAddress; u; u = u->Next) {
+            if (u->Address.lpSockaddr->sa_family != AF_INET) continue;
+            unsigned pl = u->OnLinkPrefixLength;
+            if (pl == 0 || pl >= 31) continue;
+            uint32_t ip = ntohl(((struct sockaddr_in *)u->Address.lpSockaddr)->sin_addr.s_addr);
+            if ((ip >> 16) == 0xA9FE) continue;                                /* 169.254: no DHCP, nobody there */
+            uint32_t bc = htonl(ip | (0xFFFFFFFFu >> pl));
+            int dup = 0;
+            for (int i = 0; i < n; i++) if (out[i] == bc) dup = 1;
+            if (dup || n >= max) continue;
+            out[n++] = bc;
+            if (!logged) {
+                struct in_addr ia; ia.s_addr = bc;
+                char an[128]; WideCharToMultiByte(CP_UTF8, 0, a->FriendlyName, -1, an, sizeof an, NULL, NULL);
+                LLOG("link: search broadcast on \"%s\": %s", an, inet_ntoa(ia));
+            }
+        }
+    }
+    free(aa);
+    logged = 1;
+    return n;
+}
+
+/* the probe targets: this PC's other instances, the LAN broadcast and every adapter's subnet broadcast (every instance
+ * port: another PC runs instance 0 too), MPJ_LDN_PEERS (comma-separated IPv4 addresses: for virtual LANs such as
+ * ZeroTier / Radmin, where a broadcast may not reach the other PC). MPJ_LDN_PEERS_ONLY=1 (test aid): MPJ_LDN_PEERS alone. */
 static void link_probe(void) {
     uint8_t b[8]; int k = link_hdr(b, 1);
     int peers_only = getenv("MPJ_LDN_PEERS_ONLY") != NULL;
+    uint32_t bcs[16]; int nbc = peers_only ? 0 : adapter_broadcasts(bcs, 16);
     for (int i = 0; i < LINK_MAX_INST && !peers_only; i++) {
         if (i != inst()) link_send(htonl(INADDR_LOOPBACK), (uint16_t)(LINK_PORT + i), b, k);
         link_send(htonl(INADDR_BROADCAST), (uint16_t)(LINK_PORT + i), b, k);
+        for (int j = 0; j < nbc; j++) link_send(bcs[j], (uint16_t)(LINK_PORT + i), b, k);
     }
     const char *e = getenv("MPJ_LDN_PEERS");
     while (e && *e) {
