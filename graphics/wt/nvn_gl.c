@@ -2349,7 +2349,7 @@ static void list_collect(void) {
     }
     ReleaseSRWLockExclusive(&g_list_lock);
     static LONG64 next;
-    if (g_st.frames >= next) { next = g_st.frames + 1800; printf("nvn_lists: frame %lld: %lld command lists alive, %lld KB\n", (long long)g_st.frames, live, bytes >> 10); }
+    if (g_st.frames >= next) { next = g_st.frames + 1800; rpt_begin(); rpt_printf("nvn_lists: frame %lld: %lld command lists alive, %lld KB\n", (long long)g_st.frames, live, bytes >> 10); rpt_end(); }     /* [mpj] to-fix 6: through the report queue (a direct write here was an 18-36 ms frame every 1800) */
 }
 
 /* ---------------------------------------------------------------- GPU state as left by the commands executed so far */
@@ -6210,26 +6210,33 @@ void nvn_front_ccmp_landed(void) {
     }
     g_ccmp_npend = 0;
 }
+LONG64 g_fe_ticks[3];                          /* [mpj] to-fix 6: nvn_front_frame_end in parts (frame marks, lines, list collect), for "nvn_vk_presentlong:" */
 long long nvn_front_frame_end(long long draws, long long skipped, long long clears) {
     LONG64 frame = g_st.frames + 1;
+    LONG64 fe0 = pf_now();
     pf_frame_mark(frame);
+    g_fe_ticks[0] = pf_now() - fe0;
     g_joblog_cur = frame;
+    rpt_begin();                                 /* [mpj] to-fix 6: these lines go out through the report queue too; a direct write waited behind it (60-85 ms every 600 frames) */
     g_st.frames = frame;
     if (frame <= 3 || frame % 600 == 0 || draws != 0 && g_logn < 40 && (g_logn++, 1))
-        printf("nvn_vk: frame %lld: %lld draws (%lld skipped), %lld clears | totals: %lld lists, %lld textures, %lld uploads (%lld MB)\n", (long long)frame, draws, skipped, clears,
+        rpt_printf("nvn_vk: frame %lld: %lld draws (%lld skipped), %lld clears | totals: %lld lists, %lld textures, %lld uploads (%lld MB)\n", (long long)frame, draws, skipped, clears,
                (long long)g_st.lists, (long long)g_st.tex_created, (long long)g_st.tex_uploads, (long long)(g_st.tex_bytes >> 20));
     {   static ULONGLONG t0;
         static LONG64 d0;
         if (frame % 300 == 0) {
             ULONGLONG now = GetTickCount64();
-            if (t0 && now > t0) printf("nvn_vk: frames %lld..%lld: %.1f fps, %lld draws per frame\n", (long long)frame - 300, (long long)frame, 300000.0 / (double)(now - t0), (long long)(g_st.draws - d0) / 300);
+            if (t0 && now > t0) rpt_printf("nvn_vk: frames %lld..%lld: %.1f fps, %lld draws per frame\n", (long long)frame - 300, (long long)frame, 300000.0 / (double)(now - t0), (long long)(g_st.draws - d0) / 300);
             t0 = now; d0 = g_st.draws;
         }
     }
-    fflush(stdout);
+    rpt_end();                                   /* (stdout is unbuffered: the fflush that was here only took its lock, held by any thread mid-write) */
+    g_fe_ticks[1] = pf_now() - fe0 - g_fe_ticks[0];
     g_prev_frame_draws = draws;
     input_frame_draws((int)draws);
+    LONG64 fe2 = pf_now();
     list_collect();
+    g_fe_ticks[2] = pf_now() - fe2;
     return (long long)frame;
 }
 void nvn_front_take_dead(void (*drop)(int kind, void *host)) {

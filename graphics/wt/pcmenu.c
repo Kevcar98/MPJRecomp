@@ -156,6 +156,8 @@ static int row_count(int i) {
 /* [mpj] M10 A2 helpers: mpj.ini (system layer), the volume (audio layer), the Players page's values */
 const char *mpj_ini(const char *key, const char *fallback);
 double mpj_save_last(void);                                /* [mpj] 2026-12-04: the game's last save, s since the start; -1 none (hle_fs.c) */
+int mpj_ldn_in_room(void);                                  /* [mpj] 2026-12-05: in an online room with others (hle_ldn.c) */
+static int g_held = 1;                                     /* [mpj] the game was held when the menu opened (not online) */
 double mpj_uptime(void);
 int mpj_ini_set(const char *key, const char *value);
 int nnpad_dev_list(char (*guid)[40], char (*name)[80], int *slot, int max);
@@ -819,7 +821,7 @@ static void draw_panel_words(int W, int H, float s) {
     rrect_line(x0, y0, pw, ph, R, c->line, 1);
     /* the column */
     text(&g_f_uib, x0 + 28 * s, (int)(y0 + 52 * s), "Settings", 24 * s, c->text, 0);
-    text(&g_f_ui, x0 + 28 * s, (int)(y0 + 76 * s), "The game is paused", 14 * s, c->text3, 0);
+    text(&g_f_ui, x0 + 28 * s, (int)(y0 + 76 * s), g_held ? "The game is paused" : "Online: the game keeps running", 14 * s, c->text3, 0);
     static const char *const cats[NCAT] = {"Display", "Picture", "Game", "Controls", "Players"};
     for (int k = 0; k < NCAT; k++) {
         float bx = x0 + 14 * s, by = y0 + (104 + k * 46) * s, bw = side - 28 * s, bh = 40 * s;
@@ -1507,8 +1509,11 @@ static void menu_open(const char *why, int controls, int ch) {
     }
     g_ver++;
     ReleaseSRWLockExclusive(&g_lock);
-    InterlockedExchange(&g_guest_frozen, 1);               /* the game stops at its next SDK call (hostrt.c) */
-    printf("pcmenu: opened (%s); the game is held\n", why);
+    /* [mpj] 2026-12-05: online with others the game is not held (the others would drop this copy); it gets an idle pad
+     * while the menu is open (pcmenu_gate) */
+    g_held = !mpj_ldn_in_room();
+    if (g_held) InterlockedExchange(&g_guest_frozen, 1);   /* the game stops at its next SDK call (hostrt.c) */
+    printf("pcmenu: opened (%s); %s\n", why, g_held ? "the game is held" : "online: the game keeps running");
     fflush(stdout);
     HANDLE th = CreateThread(NULL, 0, menu_thread, NULL, 0, NULL);
     if (th) CloseHandle(th); else { InterlockedExchange(&g_guest_frozen, 0); InterlockedExchange(&g_open, 0); }

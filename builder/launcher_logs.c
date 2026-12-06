@@ -175,10 +175,26 @@ int logs_save_zip(wchar_t *out, int n) {
     _snwprintf(out, n, L"%ls\\MPJRecomp-logs-%ls.zip", desk, stamp);
     CoTaskMemFree(desk);
 
-    wchar_t tar[MAX_PATH], cmd[3 * MAX_PATH + 64];
+    wchar_t tar[MAX_PATH], cmd[4 * MAX_PATH + 1024];
     GetSystemDirectoryW(tar, MAX_PATH);
     wcscat(tar, L"\\tar.exe");
-    _snwprintf(cmd, 3 * MAX_PATH + 64, L"\"%ls\" -a -c -f \"%ls\" -C \"%ls\" .", tar, out, stage);
+    /* [mpj] 2026-12-05: the stage's entries by name, not ".": with "." every name in the zip began with "./" and
+     * Explorer showed the zip as empty (owner: "zip empty with no log") */
+    int k = _snwprintf(cmd, 4 * MAX_PATH, L"\"%ls\" -a -c -f \"%ls\" -C \"%ls\"", tar, out, stage);
+    {
+        wchar_t pat[MAX_PATH];
+        _snwprintf(pat, MAX_PATH, L"%ls\\*", stage);
+        WIN32_FIND_DATAW f;
+        HANDLE h = FindFirstFileW(pat, &f);
+        if (h != INVALID_HANDLE_VALUE) {
+            do {
+                if (!wcscmp(f.cFileName, L".") || !wcscmp(f.cFileName, L"..")) continue;
+                if (k > 0 && k < 4 * MAX_PATH + 1024 - (int)wcslen(f.cFileName) - 4)
+                    k += _snwprintf(cmd + k, 4 * MAX_PATH + 1024 - k, L" \"%ls\"", f.cFileName);
+            } while (FindNextFileW(h, &f));
+            FindClose(h);
+        }
+    }
     STARTUPINFOW si = {sizeof si};
     PROCESS_INFORMATION pi;
     DWORD code = 1;

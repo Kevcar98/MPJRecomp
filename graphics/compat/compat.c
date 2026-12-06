@@ -71,9 +71,72 @@ void trace_printf(const char *fmt, ...) {
 #define RPT_CAP 32768
 static _Thread_local char *t_rpt;
 static _Thread_local int t_rpt_len, t_rpt_depth;
-static void rpt_write(void) { if (t_rpt_len) { fwrite(t_rpt, 1, (size_t)t_rpt_len, stdout); t_rpt_len = 0; } }
+/* [mpj] to-fix 6: the reports are written by a thread of their own. stdout is unbuffered (mpjgfx_init) and goes to
+ * run/console.txt (console.log under the launcher); on a slow disk one write took 15-50 ms and the reports of a frame
+ * (frame % 600: about 15 writes) held the present job 150-200 ms every 10 s. rpt_end now queues its buffer; the writer
+ * thread writes each one with WriteFile on the stdout handle (no CRT stream lock held, so another thread's printf is not
+ * kept waiting by the queue). Full queue or no thread: written at once, as before. rpt_drain() (report_and_exit) waits
+ * for the queue to empty. */
+#define RQ_N 64
+static char *g_rq_buf[RQ_N]; static int g_rq_len[RQ_N];
+static volatile LONG g_rq_head, g_rq_tail;               /* head: next to write (writer), tail: next free (producers, under g_rq_cs) */
+static CRITICAL_SECTION g_rq_cs; static HANDLE g_rq_ev, g_rq_idle; static volatile LONG g_rq_state;      /* 0 none, 1 starting, 2 running, 3 failed */
+static void rq_out(const char *p, int n) {
+    HANDLE h = GetStdHandle(STD_OUTPUT_HANDLE); DWORD w;
+    if (h && h != INVALID_HANDLE_VALUE) { while (n > 0 && WriteFile(h, p, (DWORD)n, &w, NULL) && w) { p += w; n -= (int)w; } }
+}
+static DWORD WINAPI rq_thread(LPVOID unused) {
+    (void)unused;
+    for (;;) {
+        WaitForSingleObject(g_rq_ev, INFINITE);
+        while (g_rq_head != g_rq_tail) {
+            int i = g_rq_head % RQ_N;
+            rq_out(g_rq_buf[i], g_rq_len[i]);
+            free(g_rq_buf[i]); g_rq_buf[i] = NULL;
+            InterlockedIncrement(&g_rq_head);
+        }
+        SetEvent(g_rq_idle);
+    }
+    return 0;
+}
+static int rq_start(void) {
+    LONG st = InterlockedCompareExchange(&g_rq_state, 1, 0);
+    if (st == 0) {
+        InitializeCriticalSection(&g_rq_cs);
+        g_rq_ev = CreateEventW(NULL, FALSE, FALSE, NULL); g_rq_idle = CreateEventW(NULL, TRUE, TRUE, NULL);
+        HANDLE t = g_rq_ev && g_rq_idle ? CreateThread(NULL, 0, rq_thread, NULL, 0, NULL) : NULL;
+        if (t) { SetThreadPriority(t, THREAD_PRIORITY_BELOW_NORMAL); CloseHandle(t); }
+        InterlockedExchange(&g_rq_state, t ? 2 : 3);
+        return t != NULL;
+    }
+    while (g_rq_state == 1) Sleep(0);
+    return g_rq_state == 2;
+}
+static int rq_push(const char *p, int n) {
+    if (!rq_start()) return 0;
+    char *b = malloc((size_t)n);
+    if (!b) return 0;
+    memcpy(b, p, (size_t)n);
+    EnterCriticalSection(&g_rq_cs);
+    if (g_rq_tail - g_rq_head >= RQ_N) { LeaveCriticalSection(&g_rq_cs); free(b); return 0; }
+    int i = g_rq_tail % RQ_N; g_rq_buf[i] = b; g_rq_len[i] = n;
+    ResetEvent(g_rq_idle);
+    InterlockedIncrement(&g_rq_tail);
+    LeaveCriticalSection(&g_rq_cs);
+    SetEvent(g_rq_ev);
+    return 1;
+}
+void rpt_drain(void) {
+    if (g_rq_state != 2) return;
+    for (int k = 0; k < 200 && g_rq_head != g_rq_tail; k++) { SetEvent(g_rq_ev); WaitForSingleObject(g_rq_idle, 25); }
+}
+static void rpt_write(void) {
+    if (!t_rpt_len) return;
+    if (!rq_push(t_rpt, t_rpt_len)) { fflush(stdout); rq_out(t_rpt, t_rpt_len); }
+    t_rpt_len = 0;
+}
 void rpt_begin(void) { t_rpt_depth++; }
-void rpt_end(void) { if (t_rpt_depth > 0 && --t_rpt_depth == 0) { rpt_write(); fflush(stdout); } }
+void rpt_end(void) { if (t_rpt_depth > 0 && --t_rpt_depth == 0) rpt_write(); }
 int rpt_printf(const char *fmt, ...) {
     va_list ap;
     int n;
@@ -90,6 +153,7 @@ int rpt_printf(const char *fmt, ...) {
 void display_report(FILE *out);                 /* display.c: frame report, then nvn_gl_report -> the Vulkan shutdown */
 
 void report_and_exit(int code) {
+    rpt_drain();                                 /* [mpj] to-fix 6: the queued reports first */
     print_hostfn_summary(stdout);
     /* [mpj] M11 performance pass: the display report ends in the Vulkan shutdown, which writes the driver's pipeline
      * cache (cache/vk/pipelines_*.bin). Without it every start compiled every pipeline again (NOTES 2026-11-28). */

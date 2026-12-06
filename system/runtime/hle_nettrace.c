@@ -252,6 +252,7 @@ static uint32_t pl_lastm = ~0u, gu_lastm = ~0u, gu_lastc = ~0u;
 static int pl_bexstate_done;
 static uint64_t pl_mesh;
 static uint64_t pl_open_sess;
+static int pl_setup_done;                  /* host: the room's set-up after its mesh create ran (to-fix 5) */
 static int pl_room_up;                     /* host: mesh created, engine state 6 */              /* host: the session whose participation was opened (session+104 logged) */
 static double pl_room_t0;
 static uint64_t pl_bex;                    /* the engine's network module this (create-session call x0) */
@@ -312,7 +313,8 @@ static int pia_local_room(Ctx *c, const char *n) {
     if (!strcmp(n, "h:0d1dc77f203327ce")) {
         mpj_log("pia local: create-session call -> local room: the LocalFacade creates an ldn network (no NPLN), room size %llu", (unsigned long long)c->x[2]);
         pl_bex = c->x[0]; pl_room_max = (uint32_t)c->x[2];
-        pl_room_up = 0; pl_mesh = 0; pl_lastm = ~0u; pl_bexstate_done = 0;
+        { void mpj_ldn_set_room_size(uint16_t); mpj_ldn_set_room_size((uint16_t)pl_room_max); }
+        pl_room_up = 0; pl_mesh = 0; pl_lastm = ~0u; pl_bexstate_done = 0; pl_setup_done = 0;
         pl_create_network(c, f, vt, 0);
         pl_room = 1; pl_room_t0 = mpj_uptime();
         c->x[0] = 1;
@@ -356,8 +358,15 @@ static int pia_local_room(Ctx *c, const char *n) {
         if (ms != lastm) {
             mpj_log("pia local: mesh create: async state %u at %.2f s", ms, mpj_uptime());
             if (ms >= 2) pl_result("mesh create: result", (const uint8_t *)(uintptr_t)(pl_mesh + 300));
-            if (ms == 2) gs_install();                 /* the lobby reads the game-sync client (A' step 2) */
-            if (ms == 2 && !getenv("MPJ_PIA_LOCAL_NOHOSTID")) {
+            /* [mpj] to-fix 5: the set-up below runs once per room, when the mesh we created is done. The game's own error
+             * path (after the game's network error request) runs the mesh's async slot again (state 1 -> 2 at the error); taking that
+             * for a new mesh ran the station-id copy f:d6a829c2e78e4dea on the session being left: FATAL null +0x30
+             * (crash logs 2026-12-05 00:25 and the balloon crash). Later changes are only logged now. */
+            int first = ms == 2 && !pl_setup_done;
+            if (ms == 2 && pl_setup_done) mpj_log("pia local: mesh async state 2 again after the room's set-up (the game's own leave / error path): left to the game");
+            if (first) pl_setup_done = 1;
+            if (first) gs_install();                 /* the lobby reads the game-sync client (A' step 2) */
+            if (first && !getenv("MPJ_PIA_LOCAL_NOHOSTID")) {
                 /* as the NPLN path does when its mesh is attached (f:98470f06100f8e3e): f:d6a829c2e78e4dea(session) copies the
                  * host station id (session+400/+408) and the own one (+464/+472) to +184 / +200, which the engine's
                  * IsHost (f:8175cd20ab855b45) compares, and updates the session's station entries */
@@ -376,7 +385,7 @@ static int pia_local_room(Ctx *c, const char *n) {
                     pl_open_sess = sess;
                 }
             }
-            if (ms == 2 && pl_impl && mpj_mem_find(pl_impl)) {
+            if (first && pl_impl && mpj_mem_find(pl_impl)) {
                 /* bex session-connected check (f:0a4442fd9a5456ae) wants the engine connection state (impl+44, copied to bex
                  * impl+668) == 6 for modes other than 2; the engine's session job sets it through f:2b8fbf2ae2370003 (states
                  * 0..6, posts the state events). Experiment: the host's session exists now, so set 6 the same way. */
@@ -465,6 +474,7 @@ static uint8_t *gu_block(void) {
 #define GU_ROOM(i) (gu_block() + 0x9000 + 0x500 * (i)) /* bex room objects, members at +0x120 (up to 8 x 88 bytes) */
 #define GU_ROOMP  (gu_block() + 0x6000)              /* pointers to them (the container's elements) */
 static int gu_nrooms, gu_searched, gu_join;          /* gu_join: 1 connecting, 2 joining the mesh, 3 joined */
+static uint16_t gu_room_max[GU_ROOMS];               /* [mpj] 2026-12-05: each listed room's size, from the host's offer */
 static uint64_t gu_mesh;
 static void gu_str(uint8_t *at, const char *s) {     /* a libc++ short string (<= 22 bytes) */
     size_t n = strlen(s); if (n > 22) n = 22;
@@ -504,7 +514,12 @@ static void gu_search(Ctx *c, uint64_t f) {
         char host[40] = {0}; memcpy(host, net + 0x74, 32);
         char id[24]; snprintf(id, sizeof id, "MPJLOCAL%d", i);
         gu_str(r + 8, id); gu_str(r + 144, host); gu_str(r + 224, host[0] ? host : "Room");
-        uint16_t maxp = pl_room_max ? (uint16_t)pl_room_max : 4, cnt = net[0x50 + 0x17];
+        /* [mpj] 2026-12-05: the host's room size (its offer); was this copy's own last room size (pl_room_max), so a
+         * 4-player room showed as 8 here after making an 8-player one, and the join set up an 8-player party sync */
+        uint16_t mpj_ldn_offer_room(const uint8_t *);
+        uint16_t maxp = mpj_ldn_offer_room(net), cnt = net[0x50 + 0x17];
+        gu_room_max[i] = maxp == 4 || maxp == 8 ? maxp : 0;           /* 0: an older host, its size unknown */
+        if (!gu_room_max[i]) { mpj_log("pia local guest: room %d: the host sends no room size (an older copy): listed as 4, the menu's size on join", i); maxp = 4; }
         int mpj_ldn_offer_charas(const uint8_t *, uint16_t *);
         uint16_t charas[8]; mpj_ldn_offer_charas(net, charas);
         uint16_t hostch = charas[0];
@@ -530,7 +545,7 @@ static void gu_search(Ctx *c, uint64_t f) {
         }
         rp[i] = (uint64_t)(uintptr_t)r;
         uint64_t lid = 0; memcpy(&lid, net, 8);
-        mpj_log("pia local guest: room %d: host \"%s\" (character 0x%x), %u node(s), characters %x %x %x %x, local communication id %016llx", i, host, hostch, cnt,
+        mpj_log("pia local guest: room %d: host \"%s\" (character 0x%x), %u of %u node(s), characters %x %x %x %x, local communication id %016llx", i, host, hostch, cnt, maxp,
                 charas[0], charas[1], charas[2], charas[3], (unsigned long long)lid);
     }
     gu_nrooms = n;
@@ -761,6 +776,14 @@ static int pia_local_guest(Ctx *c, const char *n) {
         mpj_log("pia local guest: join call(\"%s\", %llu, \"%s\") -> room %d of %d: LocalFacade connect (slot 8)", a, (unsigned long long)c->x[2], b, at, gu_nrooms);
         pl_bex = c->x[0];
         if (!gu_nrooms) { c->x[0] = 0; return 1; }
+        /* [mpj] 2026-12-05: the party sync stand-in (gs_install) takes the host's room size, not this copy's last own one */
+        if (gu_room_max[at] && (c->x[2] == 4 || c->x[2] == 8) && c->x[2] != gu_room_max[at]) {
+            /* a 4-player room from the 8-player list (or the other way): the two copies would be in different modes and
+             * the party never starts. Refused: the menu says the join failed. */
+            mpj_log("pia local guest: the menu's room size %llu, the host's %u: join refused", (unsigned long long)c->x[2], gu_room_max[at]);
+            c->x[0] = 0; return 1;
+        }
+        pl_room_max = gu_room_max[at] ? gu_room_max[at] : c->x[2] == 4 || c->x[2] == 8 ? (uint32_t)c->x[2] : 4;
         /* slot 8's x2 is asked (its vtable slot 7) for a LocalConnectNetworkSetting (ctor f:fe416fa04698c608: +8 -> the
          * property embedded at +32, passphrase 64 bytes at +1368, its length at +1432). Ours: the found property copied
          * in (its slot 11 = copy), our passphrase; x2 = a small object whose slot 7 is f:5030cacd2cce266e/116 (returns *(x0+8)) */
@@ -800,6 +823,95 @@ static int pia_local_guest(Ctx *c, const char *n) {
         return 1;
     }
     return 0;
+}
+
+/* [mpj] 2026-12-05, 8-player online step 1 (NOTES "PLAN ... 8-player online"): trace of the engine's gamesync document
+ * functions as the 8-player mode uses them (under MPJ_PIA_LOCAL). Every call goes to run/doc.log (first 4000) with x0..x3
+ * and any libc++ string / text an argument points at. Only the entry declare / remove calls are answered (no-op, 0):
+ * the declare runs into the NPLN client's data, which the local stand-in does not have (the crash of 2026-12-05);
+ * everything else runs as it is, so the log shows where it stops next. MPJ_CA_ALT=1 (experiment): the mode's network
+ * set-up is given 1 instead of the game's value, which makes it build its other back-end instead of the documents. */
+static int doc_str(uint64_t a, char *out, size_t n) {    /* a libc++ std::string at a (short or long form), or a text */
+    if (a < 0x1000 || !mpj_mem_find(a)) return 0;
+    const uint8_t *p = (const uint8_t *)(uintptr_t)a;
+    if (!(p[0] & 1)) {                                  /* short: size << 1 in byte 0, the bytes from +1 */
+        size_t len = p[0] >> 1;
+        if (len && len < 23 && len < n) {
+            for (size_t i = 0; i < len; i++) if (p[1 + i] < 0x20 || p[1 + i] > 0x7E) return text_at(a, out, n);
+            memcpy(out, p + 1, len); out[len] = 0; return 1;
+        }
+    } else {                                            /* long: capacity | 1 at +0, size at +8, the data pointer at +16 */
+        uint64_t len = 0, d = 0; memcpy(&len, p + 8, 8); memcpy(&d, p + 16, 8);
+        if (len && len < 256 && text_at(d, out, n)) return 1;
+    }
+    return text_at(a, out, n);
+}
+static const struct { const char *key, *role; int answer; } k_doc_fns[] = {
+    {"f:af0467c326f646fe", "doc create", 0},
+    {"f:69cd0c3169827a11", "entry declare", 1},
+    {"f:2d9f515626ddf498", "entry remove", 1},
+    {"f:6138d1234e5b8f9b", "doc call a", 0},
+    {"f:70c5ee1cbc0623c6", "entry get", 0},
+    {"f:45f26d9347395fd3", "entry write", 0},
+    {"f:4d33de40ba6b1420", "doc call b", 0},
+    {"f:78b7a1f66eb7e8a3", "doc call c", 0},
+    {"f:a258f7ebf13ee5c3", "doc call d", 0},
+    {"f:dedf3247fa9909b2", "mode network init", 0},
+    {"f:4589d356a87f8efb", "mode network end", 0},
+    {"f:28c09110ddd1ce5d", "mode sync data write", 0},
+    {"f:c3e2cd7f57919c63", "mode sync data read", 0},
+    {"f:78a972a216f42c3e", "mode network call", 0},
+    {"f:a95d1c97963d8b88", "sync seed get", 0},
+    {"f:ba7656eebedc1e7a", "shared random seed set", 0},
+};
+/* [mpj] 2026-12-05: the engine's shared random takes its seed from a getter (f:a95d1c97963d8b88)
+ * which pops it from a list the real network fills; the local route never fills it, so the call fails and every copy
+ * keeps its own seed (8-player mode: CPU results and places differ between the copies, owner 2026-12-05). Under
+ * MPJ_PIA_LOCAL a failed call is answered with mpj_ldn_shared_seed(round, n): round = the 8-player mode's network
+ * set-ups so far, n = the calls since the last one; the same on every copy that runs the same game. */
+static volatile LONG g_seed_round, g_seed_n;
+#define SYNC_KEY_MAX 32
+static int doc_trace(Ctx *c, const char *n, void (*fn)(Ctx *)) {   /* 1 = handled (ran or answered) */
+    int k = -1;
+    for (int i = 0; i < (int)(sizeof k_doc_fns / sizeof *k_doc_fns); i++) if (!strcmp(n, k_doc_fns[i].key)) k = i;
+    if (k < 0) return 0;
+    static volatile LONG lines;
+    uint64_t x[4] = {c->x[0], c->x[1], c->x[2], c->x[3]}, lr = c->x[30];
+    if (k == 9 && getenv("MPJ_CA_ALT")) { mpj_log_to("doc.log", "MPJ_CA_ALT: mode network init given 1 (was %llu)", (unsigned long long)(c->x[0] & 1)); c->x[0] = 1; }
+    int answered = getenv("MPJ_PIA_LOCAL") && k_doc_fns[k].answer;
+    if (k == 9) { InterlockedIncrement(&g_seed_round); InterlockedExchange(&g_seed_n, 0); }
+    if (k == 15) { static volatile LONG nl; if (InterlockedIncrement(&nl) <= 200) mpj_log_to("mpj.log", "sync seed: shared random seed %08llx from %llx", (unsigned long long)(x[1] & 0xffffffffu), (unsigned long long)lr); }
+    if (k == 14) {
+        fn(c);
+        if (getenv("MPJ_PIA_LOCAL") && !(c->x[0] & 1) && mpj_mem_find(x[1])) {
+            uint32_t r = (uint32_t)g_seed_round, nn = (uint32_t)InterlockedIncrement(&g_seed_n) - 1, seed = mpj_ldn_shared_seed(r, nn);
+            memcpy((void *)(uintptr_t)x[1], &seed, 4); c->x[0] = 1;
+            static volatile LONG sl; if (InterlockedIncrement(&sl) <= 200) mpj_log_to("mpj.log", "sync seed: the network gave none; shared seed %08x (round %u, call %u)", seed, r, nn);
+        }
+        answered = 1;
+    }
+    /* [mpj] step 2+3: under MPJ_PIA_LOCAL the mode's sync data write / read (PlayerID *x0, key text x1, data x2,
+     * size x3 -> bool) are answered from the shared table (hle_ldn.c), not the NPLN documents the stand-in lacks */
+    char skey[SYNC_KEY_MAX];
+    int sync = getenv("MPJ_PIA_LOCAL") && (k == 11 || k == 12) && mpj_mem_find(x[0]) && text_at(x[1], skey, sizeof skey)
+               && x[3] <= 256 && (!x[3] || mpj_mem_find(x[2]));
+    if (sync) {
+        uint32_t player; memcpy(&player, (const void *)(uintptr_t)x[0], 4);
+        if (k == 11) { mpj_ldn_sync_set(player, skey, (const uint8_t *)(uintptr_t)x[2], (size_t)x[3]); c->x[0] = 1; }
+        else c->x[0] = (uint64_t)mpj_ldn_sync_get(player, skey, (uint8_t *)(uintptr_t)x[2], (size_t)x[3]);
+        answered = 1;
+    } else if (k == 14) ; else if (answered) c->x[0] = 0; else fn(c);
+    if (k == 10 && getenv("MPJ_PIA_LOCAL")) mpj_ldn_sync_clear();     /* mode network end: the next round starts empty */
+    LONG l = InterlockedIncrement(&lines);
+    if (l <= 4000) {
+        MpjThread *t = mpj_thread_current();
+        mpj_log_to("doc.log", "t%x %.2f s  %s %s (x0 %llx x1 %llx x2 %llx x3 %llx) from %llx -> %llx%s", t ? t->handle : 0, mpj_uptime(),
+                   k_doc_fns[k].role, n, (unsigned long long)x[0], (unsigned long long)x[1], (unsigned long long)x[2], (unsigned long long)x[3],
+                   (unsigned long long)lr, (unsigned long long)c->x[0], sync ? " (shared table)" : answered ? " (answered: no-op)" : "");
+        char sbuf[96];
+        for (int i = 0; i < 4; i++) if (doc_str(x[i], sbuf, sizeof sbuf)) mpj_log_to("doc.log", "    x%d \"%s\"", i, sbuf);
+    } else if (l == 4001) mpj_log_to("doc.log", "(no more lines)");
+    return 1;
 }
 
 static void trace_call(Ctx *c) {
@@ -879,7 +991,7 @@ static void trace_call(Ctx *c) {
         c->x[0] = k_probe4[probe4].ret;
         static volatile LONG said[8];
         if (!InterlockedExchange(&said[probe4], 1)) mpj_log("npln probe 4: %s answered %llu without the game's code", n, (unsigned long long)k_probe4[probe4].ret);
-    } else if (!pia_local_configure(c, n, x) && !pia_local_service(c, n) && !pia_local_guest(c, n) && !pia_local_room(c, n) && !gs_op(c, n))
+    } else if (!doc_trace(c, n, fn) && !pia_local_configure(c, n, x) && !pia_local_service(c, n) && !pia_local_guest(c, n) && !pia_local_room(c, n) && !gs_op(c, n))
     fn(c);
     if (strcmp(n, "f:dfbe15d91b9eac63") == 0 && getenv("MPJ_PIA_LOCAL") && x[0] && mpj_mem_find(x[0])) {
         uint32_t r[4] = {0};
@@ -1130,6 +1242,22 @@ const HleEntry hle_nettrace_table[] = {
     {"f:df40caefa1c7305d", trace_call},
     {"f:d2a558f26e810758", trace_call},
     {"f:3ecc69bcb1e78692", trace_call},
+    {"f:af0467c326f646fe", trace_call},   /* [mpj] 8-player documents, step 1 */
+    {"f:69cd0c3169827a11", trace_call},   /* [mpj] 8-player documents, step 1 */
+    {"f:2d9f515626ddf498", trace_call},   /* [mpj] 8-player documents, step 1 */
+    {"f:6138d1234e5b8f9b", trace_call},   /* [mpj] 8-player documents, step 1 */
+    {"f:70c5ee1cbc0623c6", trace_call},   /* [mpj] 8-player documents, step 1 */
+    {"f:45f26d9347395fd3", trace_call},   /* [mpj] 8-player documents, step 1 */
+    {"f:4d33de40ba6b1420", trace_call},   /* [mpj] 8-player documents, step 1 */
+    {"f:78b7a1f66eb7e8a3", trace_call},   /* [mpj] 8-player documents, step 1 */
+    {"f:a258f7ebf13ee5c3", trace_call},   /* [mpj] 8-player documents, step 1 */
+    {"f:dedf3247fa9909b2", trace_call},   /* [mpj] 8-player documents, step 1 */
+    {"f:4589d356a87f8efb", trace_call},   /* [mpj] 8-player documents, step 1 */
+    {"f:28c09110ddd1ce5d", trace_call},   /* [mpj] 8-player documents, step 1 */
+    {"f:c3e2cd7f57919c63", trace_call},   /* [mpj] 8-player documents, step 1 */
+    {"f:78a972a216f42c3e", trace_call},   /* [mpj] 8-player documents, step 1 */
+    {"f:a95d1c97963d8b88", trace_call},   /* [mpj] the shared random seed */
+    {"f:ba7656eebedc1e7a", trace_call},
     {"f:b03fd473df3842e4", trace_call},
     /* Pia track step 1: the engine module vtable (main data d:f:9f89c02c07b69a9e@2+0x38..) whose slot f:1411f6ceb368d3ee leads to the Pia set-up */
     {"f:8210a3c3c44c9646", trace_call},

@@ -53,7 +53,7 @@ typedef struct {
      * texture unit u is a named sampler "uniform <type> mx_t<u>_<type>" at set 1, binding tex_base + u (a second sampler type on
      * the same unit: tex_base + 240 + u; a third fails with its name) instead of a bindless handle read from c2; the alpha
      * test operands and the point size come from the push-constant block MXPC { uvec2 mx_alpha; float mx_point_size; };
-     * gl_VertexIndex / gl_InstanceIndex - gl_BaseInstance; gl_PointCoord.y flipped (the viewport is flipped by the back end);
+     * gl_VertexIndex / gl_InstanceIndex (base instance included, [mpj] issue 7); gl_PointCoord.y flipped (the viewport is flipped by the back end);
      * gl_PointSize is always the push constant's (the OpenGL path never enables program point size). */
     int target;
     unsigned tex_base;

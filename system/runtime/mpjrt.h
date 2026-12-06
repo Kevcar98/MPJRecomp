@@ -11,6 +11,12 @@
 void mpj_log_open(const char *work_dir);
 void mpj_log(const char *fmt, ...);                         /* run/mpj.log and stderr */
 void mpj_log_to(const char *file, const char *fmt, ...);    /* run/<file> only */
+int mpj_ldn_in_room(void);
+/* [mpj] 2026-12-05: the 8-player mode's shared sync data over the ldn link (hle_ldn.c) */
+void mpj_ldn_sync_set(uint32_t player, const char *key, const uint8_t *d, size_t n);
+int mpj_ldn_sync_get(uint32_t player, const char *key, uint8_t *out, size_t n);
+void mpj_ldn_sync_clear(void);
+uint32_t mpj_ldn_shared_seed(uint32_t round, uint32_t n);                                   /* [mpj] in a room with others over the ldn link (hle_ldn.c) */
 double mpj_save_last(void);                                 /* [mpj] the game's last save (hle_fs.c commit), seconds since the start; -1 none */
 double mpj_uptime(void);                                    /* seconds since the process started */
 void mpj_log_backtrace(Ctx *c);                             /* guest call chain (frame pointers) to mpj.log */

@@ -422,3 +422,23 @@ strncmp
 strchr
 strcpy
 strncpy
+
+# [mpj] 2026-12-05: 8-player online step 1: the engine's gamesync document functions and the 8-player mode's network
+# functions (hle_nettrace.c doc_trace)
+f:af0467c326f646fe
+f:69cd0c3169827a11
+f:2d9f515626ddf498
+f:6138d1234e5b8f9b
+f:70c5ee1cbc0623c6
+f:45f26d9347395fd3
+f:4d33de40ba6b1420
+f:78b7a1f66eb7e8a3
+f:a258f7ebf13ee5c3
+f:dedf3247fa9909b2
+f:4589d356a87f8efb
+f:28c09110ddd1ce5d
+f:c3e2cd7f57919c63
+f:78a972a216f42c3e
+# [mpj] 2026-12-05: the shared random seed (hle_nettrace.c doc_trace)
+f:a95d1c97963d8b88
+f:ba7656eebedc1e7a

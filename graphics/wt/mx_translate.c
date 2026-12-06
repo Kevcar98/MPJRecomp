@@ -264,7 +264,7 @@ static const char *attr_in(Mx *e, unsigned a, const char *vx) {
         if (a >= 0x2c0 && a < 0x2e0) return S(e, "U(gl_ClipDistance[%u])", (a - 0x2c0) >> 2);
     }
     if (st == MX_VERTEX) {
-        if (a == 0x2f8) return e->in->target == 1 ? "uint(gl_InstanceIndex - gl_BaseInstance)" : "uint(gl_InstanceID)";
+        if (a == 0x2f8) return e->in->target == 1 ? "uint(gl_InstanceIndex)" : "uint(gl_InstanceID)";      /* [mpj] issue 7: the instance number counts from the draw's base instance (the board spaces: culling writes LOD k at slot k * 128 + i, the draw record gives base instance k * 128, the vertex stage reads slot = instance) */
         if (a == 0x2fc) return e->in->target == 1 ? "uint(gl_VertexIndex)" : "uint(gl_VertexID)";
         if (a == 0x400) return "uint(gl_BaseInstance)";
         if (a == 0x404) return "uint(gl_BaseVertex)";
@@ -338,6 +338,10 @@ static int bl_trace(const uint8_t *base, unsigned pc, unsigned reg, unsigned *cb
                 o == MXOP_NOP || o == MXOP_BAR || o == MXOP_MEMBAR || o == MXOP_DEPBAR || o == MXOP_BRK || o == MXOP_CONT || o == MXOP_PBK ||
                 o == MXOP_PCNT || o == MXOP_KIL || o == MXOP_SUST || o == MXOP_RED) continue;      /* bits 0..7 are no destination */
             if (o == MXOP_MOV_cbuf) { *cb = MXB(j, 34, 5); *w = MXB(j, 20, 14); return 1; }
+            /* [mpj] issue 9: IADD rN, RZ, c[n][w] (no negate, carry or .PO) is the same load: the compiler writes some handle
+             * loads this way (a crowd draw's vertex animation texture took the zero unit, so the crowd stood in its
+             * rest pose below the ground) */
+            if (o == MXOP_IADD_cbuf && MXB(j, 8, 8) == 255 && !MXB(j, 43, 1) && !MXB(j, 47, 1) && !MXB(j, 48, 3)) { *cb = MXB(j, 34, 5); *w = MXB(j, 20, 14); return 1; }
             if (o == MXOP_MOV_reg && hop == 0) { reg = MXB(j, 20, 8); pc = k; break; }
             return 0;
         }

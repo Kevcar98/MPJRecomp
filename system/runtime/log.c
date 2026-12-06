@@ -46,12 +46,12 @@ void mpj_log(const char *fmt, ...) {
 }
 
 typedef struct { char name[64]; FILE *f; } NamedLog;
-static NamedLog logs[16];
+static NamedLog logs[32];
 
 void mpj_log_to(const char *file, const char *fmt, ...) {
     FILE *f = NULL;
     EnterCriticalSection(&log_lock);
-    for (int i = 0; i < 16; i++) {
+    for (int i = 0; i < 32; i++) {
         if (logs[i].f && !strcmp(logs[i].name, file)) { f = logs[i].f; break; }
         if (!logs[i].f) {
             char p[MAX_PATH];

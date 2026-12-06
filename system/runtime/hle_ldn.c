@@ -119,19 +119,87 @@ static int g_inst = -1;
 static uint32_t g_my_ip = 0xA9FE0001u;                 /* host order */
 static LinkNode g_nodes[8];                            /* by node id */
 static uint32_t g_host_real; static uint8_t g_host_inst; /* station: where the host is */
-static struct { uint8_t net[0x480]; uint32_t real; uint8_t inst; uint16_t chara[8]; } g_offers[8]; static int g_noffers;
+static struct { uint8_t net[0x480]; uint32_t real; uint8_t inst; uint16_t chara[8]; uint16_t room; } g_offers[8]; static int g_noffers;
 /* this copy's player character (bex PlayerInfo +0x48, set by hle_nettrace at session set-up call). A station sends it at
  * the end of JOIN; the host sends every node's (8 x u16 by node id, 0xffff = unknown) after the NetworkInfo in OFFER,
  * so a guest's room list shows everybody in the room with their characters (an older copy sends less: unknown) */
 static uint16_t g_local_chara = 0xffff;
 void mpj_ldn_set_local_chara(uint16_t v) { g_local_chara = v; }
+/* [mpj] 2026-12-05: the room size the host's game asked for (4 or 8 players), sent after the characters in OFFER: the
+ * nn::ldn network itself always has 8 nodes, so without it a guest could not tell a 4-player room from an 8-player
+ * one (owner: a 4-player room listed as 2/8; the guest's party sync then waited for 8 and the game gave up). 0 = an
+ * older host that does not send it. */
+static uint16_t g_room_size;
+void mpj_ldn_set_room_size(uint16_t v) { g_room_size = v; }
+uint16_t mpj_ldn_offer_room(const uint8_t *net) {
+    for (int i = 0; i < g_noffers; i++) if (!memcmp(g_offers[i].net + 0x10, net + 0x10, 0x10)) return g_offers[i].room;
+    return 0;
+}
 int mpj_ldn_offer_charas(const uint8_t *net, uint16_t out[8]) {  /* the offer whose network has net's session id (+0x10) */
     for (int k = 0; k < 8; k++) out[k] = 0xffff;
     for (int i = 0; i < g_noffers; i++) if (!memcmp(g_offers[i].net + 0x10, net + 0x10, 0x10)) { memcpy(out, g_offers[i].chara, 16); return 1; }
     return 0;
 }
+/* [mpj] 2026-12-05: 1 while this copy is in a room with others over the ldn link (hosting with a member, or joined).
+ * The PC menu (mpjgfx.dll) then does not hold the game: a held copy stops answering and the others drop it (owner:
+ * the friend opened F1 and the owner was put out of the room). */
+int mpj_ldn_in_room(void) {
+    if (g_state == ST_STATION_CONNECTED) return 1;
+    if (g_state == ST_AP_CREATED) for (int i = 1; i < 8; i++) if (g_nodes[i].used) return 1;
+    return 0;
+}
 static volatile LONG g_welcomed;
 #define LLOG(...) LOG(__VA_ARGS__)
+
+/* [mpj] 2026-12-05, 8-player online step 2+3 (NOTES "STEP 1 RESULT"): the 8-player mode's shared sync data. In real
+ * online play the NPLN server holds it; here every copy keeps a table (player id, key) -> bytes, a write is stored and
+ * sent (link message 7) straight to every other node of the network, and a read answers from the table. */
+#define SYNC_MAX 512
+#define SYNC_KEY 32
+#define SYNC_DATA 256
+static struct { uint32_t player; char key[SYNC_KEY]; uint16_t n; uint8_t d[SYNC_DATA]; } g_sync[SYNC_MAX];
+static int g_nsync;
+static SRWLOCK g_sync_lock = SRWLOCK_INIT;
+static volatile LONG g_sync_rx, g_sync_tx;
+static void sync_store(uint32_t player, const char *key, const uint8_t *d, size_t n) {
+    if (n > SYNC_DATA) n = SYNC_DATA;
+    AcquireSRWLockExclusive(&g_sync_lock);
+    int i = 0;
+    for (; i < g_nsync; i++) if (g_sync[i].player == player && !strcmp(g_sync[i].key, key)) break;
+    if (i == g_nsync) {
+        if (g_nsync >= SYNC_MAX) { ReleaseSRWLockExclusive(&g_sync_lock); return; }
+        g_nsync++; g_sync[i].player = player; snprintf(g_sync[i].key, SYNC_KEY, "%s", key);
+        LOG("sync: new entry player %u key \"%s\" size %zu (entries %d)", player, key, n, g_nsync);
+    }
+    g_sync[i].n = (uint16_t)n; memcpy(g_sync[i].d, d, n);
+    ReleaseSRWLockExclusive(&g_sync_lock);
+}
+static void sync_take(const uint8_t *p, int len) {          /* message 7: u32 player, u8 key length, key, u16 size, data */
+    if (len < 4 + 1 + 2) return;
+    uint32_t player; memcpy(&player, p, 4);
+    int kl = p[4];
+    if (kl <= 0 || kl >= SYNC_KEY || 5 + kl + 2 > len) return;
+    char key[SYNC_KEY]; memcpy(key, p + 5, kl); key[kl] = 0;
+    uint16_t n; memcpy(&n, p + 5 + kl, 2);
+    if (n > SYNC_DATA || 5 + kl + 2 + n > len) return;
+    sync_store(player, key, p + 5 + kl + 2, n);
+    InterlockedIncrement(&g_sync_rx);
+}
+int mpj_ldn_sync_get(uint32_t player, const char *key, uint8_t *out, size_t n) {   /* 1 = there, copied (up to n) */
+    int r = 0;
+    AcquireSRWLockShared(&g_sync_lock);
+    for (int i = 0; i < g_nsync; i++) if (g_sync[i].player == player && !strcmp(g_sync[i].key, key)) {
+        memcpy(out, g_sync[i].d, g_sync[i].n < n ? g_sync[i].n : n); r = 1; break;
+    }
+    ReleaseSRWLockShared(&g_sync_lock);
+    return r;
+}
+void mpj_ldn_sync_clear(void) {
+    AcquireSRWLockExclusive(&g_sync_lock);
+    LOG("sync: table cleared (%d entries; so far %ld sent, %ld received)", g_nsync, g_sync_tx, g_sync_rx);
+    g_nsync = 0;
+    ReleaseSRWLockExclusive(&g_sync_lock);
+}
 
 static int inst(void) { if (g_inst < 0) { const char *e = getenv("MPJ_NET_INSTANCE"); g_inst = e ? atoi(e) : 0; if (g_inst < 0 || g_inst >= LINK_MAX_INST) g_inst = 0; } return g_inst; }
 /* this PC, 1..254: MPJ_LDN_PC, else from the computer name. Two PCs both run instance 0, and Pia makes its station ids
@@ -196,6 +264,7 @@ static DWORD WINAPI link_thread(LPVOID unused) {
             int k = link_hdr(o, 2); o[k++] = (uint8_t)inst(); memcpy(o + k, g_net, 0x480); k += 0x480;
             g_nodes[0].chara = g_local_chara;
             for (int i = 0; i < 8; i++) { uint16_t ch = g_nodes[i].used ? g_nodes[i].chara : 0xffff; memcpy(o + k, &ch, 2); k += 2; }
+            memcpy(o + k, &g_room_size, 2); k += 2;                                 /* [mpj] the room size (newer copies) */
             link_send(from.sin_addr.s_addr, fport, o, k);
         } else if (t == 2 && n >= 6 + 0x480 && g_noffers < 8) {                    /* OFFER */
             int dup = 0;
@@ -206,6 +275,8 @@ static DWORD WINAPI link_thread(LPVOID unused) {
                     g_offers[g_noffers].chara[i] = 0xffff;
                     if (n >= 6 + 0x480 + 2 * (i + 1)) memcpy(&g_offers[g_noffers].chara[i], b + 6 + 0x480 + 2 * i, 2);
                 }
+                g_offers[g_noffers].room = 0;
+                if (n >= 6 + 0x480 + 16 + 2) memcpy(&g_offers[g_noffers].room, b + 6 + 0x480 + 16, 2);
                 g_noffers++;
             }
         } else if (t == 3 && n >= 5 + 1 + 6 + 0x20 + 2 && g_state == ST_AP_CREATED) {  /* JOIN */
@@ -240,6 +311,8 @@ static DWORD WINAPI link_thread(LPVOID unused) {
             uint8_t before = g_net[0x50 + 0x17];
             take_update(b + 5, n - 5);
             if (g_net[0x50 + 0x17] != before) { LLOG("link: UPDATE: nodes %u -> %u", before, g_net[0x50 + 0x17]); if (g_ev_w) mpj_k_signal_event(g_ev_w); }
+        } else if (t == 7 && (g_state == ST_AP_CREATED || g_state == ST_STATION_CONNECTED)) {  /* SYNC data */
+            sync_take(b + 5, n - 5);
         } else if (t == 6 && n >= 9 && g_state == ST_AP_CREATED) {                 /* LEAVE */
             uint32_t ip; memcpy(&ip, b + 5, 4);
             int id = (int)(ip - 0xA9FE0001u);
@@ -331,6 +404,34 @@ static void link_probe(void) {
 /* routing for the socket layer (hle_net.c): 1 when the ldn address is another node of this network */
 int mpj_ldn_inst(void) { return inst(); }
 uint32_t mpj_ldn_my_ip(void) { return g_my_ip; }
+/* [mpj] 2026-12-05: a seed every copy in the room computes alike: FNV-1a of the network's SessionId (the host makes
+ * it, the stations get it in WELCOME / UPDATE), a round and a call number */
+uint32_t mpj_ldn_shared_seed(uint32_t round, uint32_t n) {
+    uint32_t h = 2166136261u;
+    lock();
+    for (int i = 0; i < 0x10; i++) h = (h ^ g_net[0x10 + i]) * 16777619u;
+    unlock();
+    for (int i = 0; i < 4; i++) h = (h ^ ((round >> (8 * i)) & 0xFF)) * 16777619u;
+    for (int i = 0; i < 4; i++) h = (h ^ ((n >> (8 * i)) & 0xFF)) * 16777619u;
+    return h ? h : 1;
+}
+void mpj_ldn_sync_set(uint32_t player, const char *key, const uint8_t *d, size_t n) {  /* store + send to the others */
+    if (n > SYNC_DATA) n = SYNC_DATA;
+    sync_store(player, key, d, n);
+    size_t kl = strlen(key);
+    if (!kl || kl >= SYNC_KEY) return;
+    uint8_t b[5 + 4 + 1 + SYNC_KEY + 2 + SYNC_DATA];
+    int k = link_hdr(b, 7);
+    memcpy(b + k, &player, 4); k += 4; b[k++] = (uint8_t)kl; memcpy(b + k, key, kl); k += (int)kl;
+    uint16_t n16 = (uint16_t)n; memcpy(b + k, &n16, 2); k += 2; memcpy(b + k, d, n); k += (int)n;
+    lock();
+    if (g_state == ST_AP_CREATED || g_state == ST_STATION_CONNECTED)
+        for (int i = 0; i < 8; i++) if (g_nodes[i].used && g_nodes[i].ldn != g_my_ip) {
+            link_send(g_nodes[i].real, (uint16_t)(LINK_PORT + g_nodes[i].inst), b, k);
+            InterlockedIncrement(&g_sync_tx);
+        }
+    unlock();
+}
 int mpj_ldn_route_to(uint32_t ldn, uint32_t *real_net, int *node_inst) {
     int r = 0;
     lock();

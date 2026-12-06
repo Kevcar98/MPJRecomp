@@ -273,7 +273,7 @@ static void vmem_free(VMem m) {
 }
 /* [issue 153] what the blocks hold, per class (0 images, 1-4 buffers, "own" = one allocation above 16 MB each), and what the
  * driver says of the video memory heap (VK_EXT_memory_budget: every process's use counts against the budget) */
-static void vmem_report(long long frame) {
+static void vmem_report(long long frame) {      /* [mpj] to-fix 6: rpt_printf (it runs inside the frame report, one queued write) */
     static const char *nm[6] = {"images", "buffers", "staging", "copies", "kept vertex", "own"};
     LONG64 tot[6] = {0}, fre[6] = {0}; int n[6] = {0}, empty[6] = {0};
     for (int b = 0; b < g_nblk; b++) {
@@ -282,17 +282,17 @@ static void vmem_report(long long frame) {
         n[c]++; tot[c] += (LONG64)k->size; empty[c] += !k->used;
         for (int i = 0; i < k->nfree; i++) fre[c] += (LONG64)k->fr[i].size;
     }
-    printf("nvn_vk_mem: frame %lld: %lld MB in blocks, %lld MB handed out, %lld KB lost to full free lists |", frame, (long long)(g_mem_total >> 20), (long long)(g_mem_used >> 20), (long long)(g_mem_leak >> 10));
-    for (int c = 0; c < 6; c++) if (n[c]) printf(" %s: %d blocks %lld MB (%lld MB free, %d empty)", nm[c], n[c], (long long)(tot[c] >> 20), (long long)(fre[c] >> 20), empty[c]);
+    rpt_printf("nvn_vk_mem: frame %lld: %lld MB in blocks, %lld MB handed out, %lld KB lost to full free lists |", frame, (long long)(g_mem_total >> 20), (long long)(g_mem_used >> 20), (long long)(g_mem_leak >> 10));
+    for (int c = 0; c < 6; c++) if (n[c]) rpt_printf(" %s: %d blocks %lld MB (%lld MB free, %d empty)", nm[c], n[c], (long long)(tot[c] >> 20), (long long)(fre[c] >> 20), empty[c]);
     if (D.has_budget) {
         VkPhysicalDeviceMemoryBudgetPropertiesEXT bu = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT};
         VkPhysicalDeviceMemoryProperties2 m2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2, &bu};
         vkGetPhysicalDeviceMemoryProperties2(V.gpu, &m2);
         for (uint32_t i = 0; i < m2.memoryProperties.memoryHeapCount; i++)
-            printf(" | heap %u (%s, %llu MB): this process %llu MB of a budget of %llu MB", (unsigned)i, m2.memoryProperties.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT ? "video" : "system",
+            rpt_printf(" | heap %u (%s, %llu MB): this process %llu MB of a budget of %llu MB", (unsigned)i, m2.memoryProperties.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT ? "video" : "system",
                    (unsigned long long)(m2.memoryProperties.memoryHeaps[i].size >> 20), (unsigned long long)(bu.heapUsage[i] >> 20), (unsigned long long)(bu.heapBudget[i] >> 20));
-    } else printf(" | the driver has no VK_EXT_memory_budget");
-    printf("\n");
+    } else rpt_printf(" | the driver has no VK_EXT_memory_budget");
+    rpt_printf("\n");
 }
 static VkBuffer vbuf_new(uint64_t size, VkFlags usage, VMem *mem) {
     VkBufferCreateInfo bi = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
@@ -1690,7 +1690,7 @@ typedef struct VStage {
 } VStage;
 /* M4 (design section 5): what a stage needs to become a module again without the translator and glslang, in
  * ..\cache\vk\stage\<stage>_<hash of machine code, constants, variant, translator version>.st */
-#define MX_VK_VERSION 10u                          /* [mpj] 6 -> 7: bindless slots, MS view kinds; 7 -> 8: bindless tables, zero unit, TMML (b) (M7 step 6); 8 -> 9: NaN-aware FMNMX; 9 -> 10: lockstep fragment dispatcher. part of the stage hash: change it when mx_translate's Vulkan text changes */
+#define MX_VK_VERSION 11u                          /* [mpj] 6 -> 7: bindless slots, MS view kinds; 7 -> 8: bindless tables, zero unit, TMML (b) (M7 step 6); 8 -> 9: NaN-aware FMNMX; 9 -> 10: lockstep fragment dispatcher; 10 -> 11: instance number with the base instance (issue 7). part of the stage hash: change it when mx_translate's Vulkan text changes */
 typedef struct { uint32_t magic; int32_t stage, code_len; uint32_t key[4], fo; uint64_t spv; uint32_t cbufs, ssbos, ssbo_w, images, dep, tex_units, in_attr, out_attr; int32_t uses_alpha, nsmp; VSmp smp[64]; } StageRec;
 static CRITICAL_SECTION g_sh_lock;                 /* the stage and pipeline tables while the start-up workers run */
 static VkPipelineCache g_pcache;
@@ -2320,6 +2320,16 @@ static int drawlog_on(void) {
         if (now && !down) { a = b = f + 1; g_f9_frame = f + 1; g_f9_shot = 1; if (f9 == 2) f9_dump_arm(f + 1); rdoc_trigger(f + 1); printf("nvn_vk_drawlog: F9 pressed: draw log of frame %lld\n", f + 1); }
         down = now;
     }
+    /* [mpj] TEST ONLY: WT_VK_LOGREQ=<file>: when the file exists it is removed and the next frame is logged as by F9 (with
+     * its screenshot): a script's F9 */
+    static const char *req = (const char *)1; static long long req_seen = -1;
+    if (req == (const char *)1) req = getenv("WT_VK_LOGREQ");
+    if (req && f != req_seen) {
+        req_seen = f;
+        if ((f & 15) == 0 && GetFileAttributesA(req) != INVALID_FILE_ATTRIBUTES && DeleteFileA(req)) {
+            a = b = f + 1; g_f9_frame = f + 1; g_f9_shot = 1; printf("nvn_vk_drawlog: WT_VK_LOGREQ: draw log of frame %lld\n", f + 1);
+        }
+    }
     if (a < 0) return 0;
     return f >= a && f <= b;
 }
@@ -2360,6 +2370,18 @@ static void set_dynamic_state(void) {
     {   /* session 13, TEST ONLY (the missing stage pieces on zelda_temple): WT_VK_TEST bits: 1 no culling, 2 depth clamp always on, 4 no depth bias */
         static int tst = -1;
         if (tst < 0) tst = getenv("WT_VK_TEST") ? atoi(getenv("WT_VK_TEST")) : 0;
+        {   /* [mpj] TEST ONLY: WT_VK_TESTFILE=<file>: the bits read from that file every 64 frames (switch tests while the game runs) */
+            static const char *tf = (const char *)1; static long long tf_seen = -1;
+            if (tf == (const char *)1) tf = getenv("WT_VK_TESTFILE");
+            long long f = nvn_front_frame_next();
+            if (tf && (f >> 6) != tf_seen) {
+                tf_seen = f >> 6;
+                FILE *fp = fopen(tf, "rb"); int v = 0;
+                if (fp) { if (fscanf(fp, "%d", &v) != 1) v = 0; fclose(fp); }
+                if (v != tst) printf("nvn_vk: WT_VK_TESTFILE: test bits %d from frame %lld\n", v, f);
+                tst = v;
+            }
+        }
         g_vk_test = tst;
     }
     if (!(g_vk_test & 4)) { n.bias[0] = R.polyoff[1]; n.bias[1] = D.f2.features.depthBiasClamp ? R.polyoff[2] : 0.0f; n.bias[2] = R.polyoff[0]; }
@@ -4059,6 +4081,18 @@ static int draw_prepare(unsigned prim) {
     }
     VStage *vnext = tess ? tcs : fs;               /* what reads the vertex stage's outputs */
     if (vs) { uint32_t need = vnext ? vnext->in_attr & ~(vs->out_attr & ~vs->fo) : 0; if (need != vs->fo) vs = vstage_get(R.prog[0], 0, key0, need); }
+    {   /* [mpj] TEST ONLY: WT_VK_SKIPVSFILE=<file>: draws whose vertex stage hash (vsrc= of the draw log, hex) is listed in
+         * that file (read every 64 frames, separated by spaces) are left out: find a draw while the game runs */
+        static const char *sf = (const char *)1; static long long sf_seen = -1; static int sn = 0; static unsigned long long sh[32];
+        if (sf == (const char *)1) sf = getenv("WT_VK_SKIPVSFILE");
+        long long f = nvn_front_frame_next();
+        if (sf && (f >> 6) != sf_seen) {
+            sf_seen = f >> 6; sn = 0;
+            FILE *fp = fopen(sf, "rb");
+            if (fp) { unsigned long long v; while (sn < 32 && fscanf(fp, " %llx", &v) == 1) sh[sn++] = v; fclose(fp); }
+        }
+        for (int i = 0; i < sn && vs; i++) if ((unsigned long long)vs->h == sh[i]) return 0;
+    }
     if (g_skip_flag) { g_skip_flag = 0; if (!vs || (!depth_only && !fs) || (tess && (!tcs || !tes))) return 0; }      /* shader_wait = skip: the draw is left out (counted in vstage_get) */
     if (!vs || (!depth_only && !fs) || (tess && (!tcs || !tes))) { nvn_vk_missing("a draw whose vertex, fragment or tessellation stage could not be translated or compiled (the log names the stage)"); return 0; }
     VStage *sv[4]; int sx[4], nsv = 0;             /* [witchtime] the draw's stages and their NVN stage numbers, in one order for every list below */
@@ -4943,7 +4977,15 @@ static void exec_op(const Cmd *m, int depth) {
         break;
     case OP_ROWSTRIDE: R.row_stride = (int64_t)a[0]; break;      /* PR #14 (xtlg511): no longer read by the copies (they carry their own strides); kept as state */
     case OP_IMAGESTRIDE: R.image_stride = (int64_t)a[0]; break;
-    case OP_BARRIER: if (a[0] & 0x10) nvn_front_barrier_texmem(); break;      /* ordering bits: every draw is recorded in order; feedback is handled at the draw */
+    case OP_BARRIER:                           /* ordering bits: every draw is recorded in order; feedback is handled at the draw */
+        if (drawlog_on()) printf("DLB f%lld barrier 0x%llx in_pass %d pass_stores %d\n", nvn_front_frame_next(), (unsigned long long)a[0], R.in_pass, R.pass_stores);      /* [mpj] TEST ONLY */
+        if (a[0] & 0x10) nvn_front_barrier_texmem();
+        /* [mpj] issue 7 (board spaces missing): a draw's shader wrote buffers in the open pass (the board's culling vertex shader
+         * counts the visible instances with atomics) and a later draw of the same pass reads them (the next vertex shader turns the
+         * counts into indirect draw records). Vulkan orders no storage writes between draws of one pass, so the reader saw the counts
+         * before the writes (0: no instances drawn). The game's barrier ends the pass; pass_end makes the writes visible. */
+        if (R.in_pass && R.pass_stores) pass_end();
+        break;
     case OP_DISPATCH: { LONG64 t0 = tk(); compute_dispatch((uint32_t)a[0], (uint32_t)a[1], (uint32_t)a[2]); g_tm[2] += tk() - t0; break; }
     case OP_DISPATCH_INDIRECT: {               /* [witchtime] a0 = address of three group counts, read once compute output there has landed (cpu_read_sync) */
         uint32_t g[3] = {0, 0, 0};
@@ -5016,6 +5058,12 @@ static void exec_op(const Cmd *m, int depth) {
     case OP_DRAW_ARRAYS:
         { LONG64 t0 = tk(); int ok = draw_prepare((unsigned)a[0]); g_tm[8] += tk() - t0; { int dtag = nvn_front_draw_tag(); if (dtag) dt_vk(dtag, nvn_front_draw_tag_next(), ok, m, 0, NULL); } shlog_draw(ok, m, 0); if (!ok) { R.frame_skipped++; nvn_front_count(1, 1); break; } }
         vkCmdDraw(R.cmd, (uint32_t)a[2], (uint32_t)a[4], (uint32_t)a[1], (uint32_t)a[3]);
+        if (drawlog_on() && a[0] == 0 && !R.prog[1]) {      /* [mpj] TEST ONLY (issue 7): a points draw with no fragment stage (GPU culling): its inputs */
+            printf("DLA f%lld points first %llu count %llu inst %llu\n", nvn_front_frame_next(), (unsigned long long)a[1], (unsigned long long)a[2], (unsigned long long)a[4]);
+            for (int k = 4; k <= 5; k++) { const Range *u = &R.ubo[0][k - 3]; if (u->addr && u->size >= 4) { const uint32_t *w = (const uint32_t *)P(u->addr); printf("DLA c%d", k); for (unsigned i = 0; i < u->size / 4 && i < 64; i++) printf(" %08x", w[i]); printf("\n"); } }
+            { const Range *s = &R.ssbo[0][0]; if (s->addr && s->size) { const uint32_t *w = (const uint32_t *)P(s->addr); unsigned nw = (unsigned)(s->size / 4); if (nw > 20 * 128) nw = 20 * 128;
+                for (unsigned i = 0; i < nw; i += 20) { printf("DLA s0 %u", i / 20); for (unsigned j = 0; j < 20 && i + j < nw; j++) printf(" %08x", w[i + j]); printf("\n"); } } }
+        }
         fsr_mv_commit(0, NULL, 0, VK_INDEX_TYPE_UINT16, (uint32_t)a[2], (uint32_t)a[4], (uint32_t)a[1], 0, (uint32_t)a[3]);
         ckpt(2, NULL, NULL, NULL);
         primlog_add(0, a[2] * (a[4] ? a[4] : 1));
@@ -5096,6 +5144,7 @@ static void exec_op(const Cmd *m, int depth) {
             if (d[0] && d[1]) { if (d[2] < lo) lo = d[2]; if ((uint64_t)d[2] + d[0] > hi) hi = (uint64_t)d[2] + d[0]; }
         }
         if (drawlog_on()) printf("DLI f%lld draw indirect mode %u elements %u type %u ib %llx recs %llx max %u n %u stride %u count %s, records %s, idx %llu..%llu (%llu bytes)\n", nvn_front_frame_next(), (unsigned)a[0], elements, t, (unsigned long long)a[2], (unsigned long long)a[3], (unsigned)a[4], n, stride, gcount ? "ON THE GPU" : (a[6] & 2) ? "from memory" : "fixed", grecs ? "ON THE GPU" : "on the CPU", (unsigned long long)lo, (unsigned long long)hi, (unsigned long long)((hi - lo) << t));
+        if (drawlog_on() && rec) { uint32_t d[5] = {0}; memcpy(d, rec, sz); printf("DLR f%lld first record: %u %u %u %d %u\n", nvn_front_frame_next(), d[0], d[1], d[2], (int)d[3], d[4]); }      /* [mpj] TEST ONLY */
         if (elements && hi <= lo) break;
         if (!elements && !grecs) { int any = 0; for (unsigned k = 0; k < n && !any; k++) { uint32_t d[4]; memcpy(d, rec + (uint64_t)k * stride, 16); any = d[0] && d[1]; } if (!any && gcount) break; }
         BufRef ib;
@@ -6412,10 +6461,14 @@ swap: ;
             LARGE_INTEGER fq; QueryPerformanceFrequency(&fq);
             double k = 1000.0 / (double)fq.QuadPart;
             if ((double)(t_end - t_present) * k >= (double)lim) {
+                extern LONG64 g_fe_ticks[3];         /* nvn_gl.c: nvn_front_frame_end in parts (to-fix 6) */
                 nl++;
-                printf("nvn_vk_presentlong: frame %lld (%s): present job %.2f ms = barrier and first-run hold %.2f + pictures %.2f + the kept present of the frame before (queue-present) %.2f + acquire %.2f + blit recorded %.2f + its submission %.2f + defer or queue-present %.2f + front end frame end (frame marks, hitch table, log flush, list collect) %.2f + our reports and look-ahead %.2f\n",
+                rpt_begin();                         /* [mpj] to-fix 6: through the report queue, not a direct write on the render thread */
+                rpt_printf("nvn_vk_presentlong: frame %lld (%s): present job %.2f ms = barrier and first-run hold %.2f + pictures %.2f + the kept present of the frame before (queue-present) %.2f + acquire %.2f + blit recorded %.2f + its submission %.2f + defer or queue-present %.2f + front end frame end (frame marks, hitch table, log flush, list collect) %.2f (marks %.2f, lines %.2f, list collect %.2f) + our reports and look-ahead %.2f\n",
                        (long long)frame, g_in_fight ? "fight" : "no fight", (double)(t_end - t_present) * k, (double)(tp[0] - t_present) * k, (double)(tp[1] - tp[0]) * k, (double)(tp[2] - tp[1]) * k,
-                       (double)(tp[7] - tp[2]) * k, (double)(tp[3] - tp[7]) * k, (double)(tp[4] - tp[3]) * k, (double)(tp[5] - tp[4]) * k, (double)(tp[6] - tp[5]) * k, (double)(t_end - tp[6]) * k);
+                       (double)(tp[7] - tp[2]) * k, (double)(tp[3] - tp[7]) * k, (double)(tp[4] - tp[3]) * k, (double)(tp[5] - tp[4]) * k, (double)(tp[6] - tp[5]) * k,
+                       (double)g_fe_ticks[0] * k, (double)g_fe_ticks[1] * k, (double)g_fe_ticks[2] * k, (double)(t_end - tp[6]) * k);
+                rpt_end();
             }
         }
     }
