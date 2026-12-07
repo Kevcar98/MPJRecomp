@@ -395,7 +395,7 @@ static void hdr_stage_text(char **glsl, uint32_t var) {
     *glsl = o;
 }
 static void vstage_build(VStage *v, const SSrc *src) {
-    int s = v->stage, done = 0;
+    int s = v->stage, done = 0, glsl_loaded = 0;
     char path[128];
     StageRec r;
     snprintf(path, sizeof path, "%s/stage/%d_%016llx.var", vkc_dir(), s, (unsigned long long)v->hb);
@@ -440,6 +440,19 @@ static void vstage_build(VStage *v, const SSrc *src) {
                 uint32_t dep = s == 0 ? out.int_dep : 0, ck[4] = { v->key[0] & dep, v->key[1] & dep, v->key[2] & out.tex_units, v->key[3] & out.tex_units };
                 glsl_dump(src->serial, s, fnv(fnv(v->hb, ck, 16), &v->fo, 4), out.glsl);
             }
+            if (getenv("WT_VK_GLSLLOAD")) {          /* [mpj] TEST ONLY: WT_VK_GLSLLOAD=<dir>: a file there named <vs|fs|cs>_<hash>.glsl (the dump's name without p<serial>_) replaces the
+                                                      * translated text (edit a dumped stage to look at a value); such a stage is not written to the cache */
+                uint32_t dep = s == 0 ? out.int_dep : 0, ck[4] = { v->key[0] & dep, v->key[1] & dep, v->key[2] & out.tex_units, v->key[3] & out.tex_units };
+                char lp[MAX_PATH]; FILE *lf;
+                snprintf(lp, sizeof lp, "%s/%s_%016llx.glsl", getenv("WT_VK_GLSLLOAD"), s == 5 ? "cs" : s ? "fs" : "vs", (unsigned long long)fnv(fnv(v->hb, ck, 16), &v->fo, 4));
+                if ((lf = fopen(lp, "rb")) != NULL) {
+                    long n; fseek(lf, 0, SEEK_END); n = ftell(lf); fseek(lf, 0, SEEK_SET);
+                    char *t = malloc((size_t)n + 1);
+                    if (t && fread(t, 1, (size_t)n, lf) == (size_t)n) { t[n] = 0; free(out.glsl); out.glsl = t; glsl_loaded = 1; printf("nvn_vk: TEST: %s: text from %s\n", what, lp); }
+                    else free(t);
+                    fclose(lf);
+                }
+            }
             if (in.screen_scale) { InterlockedIncrement64(&g_rs_stages); if (strstr(out.glsl, "mx_fcs)")) InterlockedIncrement64(&g_rs_fcs); if (strstr(out.glsl, "mx_tf(")) InterlockedIncrement64(&g_rs_tf); }
             v->mod = module_from_glsl(s, out.glsl, what, &spv_hash);
             module_name(v->mod, src);
@@ -454,7 +467,8 @@ static void vstage_build(VStage *v, const SSrc *src) {
             }
             free(out.glsl);
             v->ok = v->mod != NULL;
-            if (v->ok) {                           /* the canonical key: only the bits the code looks at */
+            if (v->ok && glsl_loaded) { v->key[0] &= v->dep; v->key[1] &= v->dep; v->key[2] &= v->tex_units; v->key[3] &= v->tex_units; v->h = fnv(fnv(v->hb, v->key, 16), &v->fo, 4); }      /* WT_VK_GLSLLOAD: not cached */
+            else if (v->ok) {                      /* the canonical key: only the bits the code looks at */
                 VarRec e;
                 v->key[0] &= v->dep; v->key[1] &= v->dep; v->key[2] &= v->tex_units; v->key[3] &= v->tex_units;
                 v->h = fnv(fnv(v->hb, v->key, 16), &v->fo, 4);

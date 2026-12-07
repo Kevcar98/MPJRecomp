@@ -442,3 +442,8 @@ f:78a972a216f42c3e
 # [mpj] 2026-12-05: the shared random seed (hle_nettrace.c doc_trace)
 f:a95d1c97963d8b88
 f:ba7656eebedc1e7a
+# [mpj] to-fix 14: the shared random, range int / float (hle_nettrace.c rand_trace, MPJ_RANDLOG)
+@main h:1fc7297d85e372ac
+@main h:5e5514583b06126b
+# [mpj] to-fix 14: the engine frame time as the game modules read it (hle_nettrace.c dt_trace, MPJ_DTLOG)
+@main h:2afe5a64d4f22e4d

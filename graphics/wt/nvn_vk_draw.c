@@ -4021,8 +4021,12 @@ static int draw_prepare(unsigned prim) {
     g_dp_fs_stores = 0;
     if (g_ptm_on < 0) g_ptm_on = getenv("WT_VK_PREPTIME") && atoi(getenv("WT_VK_PREPTIME"));
     if (g_ptm_on > 0) { g_ptm_t = tk(); g_ptm_n++; }
-    static const int8_t topo[7] = {VK_PRIMITIVE_TOPOLOGY_POINT_LIST, VK_PRIMITIVE_TOPOLOGY_LINE_LIST, -1, VK_PRIMITIVE_TOPOLOGY_LINE_STRIP, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN};
-    static const uint8_t tclass[7] = {0, 1, 1, 1, 2, 2, 2};
+    /* [mpj] to-fix 13: 10..13 = lines / line strip / triangles / triangle strip with adjacency (the OpenGL values, as nvn_gl.c's
+     * nvn_prim); Vulkan takes them with the geometryShader feature (every supported feature is enabled at device creation).
+     * Without a geometry stage the adjacent vertices are only skipped. A results screen of the race mode draws a line strip so. */
+    static const int8_t topo[14] = {VK_PRIMITIVE_TOPOLOGY_POINT_LIST, VK_PRIMITIVE_TOPOLOGY_LINE_LIST, -1, VK_PRIMITIVE_TOPOLOGY_LINE_STRIP, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN,
+                                    -1, -1, -1, VK_PRIMITIVE_TOPOLOGY_LINE_LIST_WITH_ADJACENCY, VK_PRIMITIVE_TOPOLOGY_LINE_STRIP_WITH_ADJACENCY, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST_WITH_ADJACENCY, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP_WITH_ADJACENCY};
+    static const uint8_t tclass[14] = {0, 1, 1, 1, 2, 2, 2, 2, 2, 2, 1, 1, 2, 2};
     /* [witchtime] a draw without render targets (B3's luminance reduction: fragment shaders that only store to buffers) runs in a pass
      * with no attachments, as large as its viewport */
     if (!R.have_targets && !R.render_off) { R.null_w = (int)(R.viewport[0] + R.viewport[2] + 0.5f); R.null_h = (int)(R.viewport[1] + R.viewport[3] + 0.5f); }
@@ -4038,7 +4042,7 @@ static int draw_prepare(unsigned prim) {
     }
     if ((!R.have_targets && (R.null_w <= 0 || R.null_h <= 0)) || R.render_off) { if (drawlog_on()) printf("DLS f%lld skipped: %s (vs #%d fs #%d, viewport %g,%g %gx%g)\n", nvn_front_frame_next(), R.render_off ? "rendering switched off (SetRenderEnable)" : "no render targets", R.prog[0] ? R.prog[0]->serial : -1, R.prog[1] ? R.prog[1]->serial : -1, (double)R.viewport[0], (double)R.viewport[1], (double)R.viewport[2], (double)R.viewport[3]); return 0; }      /* [witchtime] TEST ONLY log */
     int tess = R.prog[3] || R.prog[4];             /* [witchtime] NVN primitive 14 = patches, with a control and an evaluation stage */
-    if (tess ? prim != 14 || !R.prog[3] || !R.prog[4] || !R.patch || R.patch > V.props.limits.maxTessellationPatchSize : prim > 6 || topo[prim] < 0) {
+    if (tess ? prim != 14 || !R.prog[3] || !R.prog[4] || !R.patch || R.patch > V.props.limits.maxTessellationPatchSize : prim > 13 || topo[prim] < 0 || (prim >= 10 && !D.f2.features.geometryShader)) {
         static char msg[96]; snprintf(msg, sizeof msg, "a draw with NVN primitive type %u%s", prim, tess ? " and a tessellation stage (without the other one, or not patches)" : ""); nvn_vk_missing(msg); return 0; }
     VkPrimitiveTopology vtopo = tess ? VK_PRIMITIVE_TOPOLOGY_PATCH_LIST : (VkPrimitiveTopology)topo[prim];
     /* TEST ONLY: WT_VK_TESS_ALT=1 leaves the tessellated draws out on odd frames, =2 draws them there with a magenta fragment
@@ -4542,8 +4546,8 @@ static void blit_tex(Tex *s, const View *sv, const int *sr, Tex *d, const View *
     pass_end(); cmd_begin();
     if (vs != vd) { vt_layout(vs, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL); vt_layout(vd, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL); }
     memset(&b, 0, sizeof b);
-    b.srcSubresource.aspectMask = vs->aspect; b.srcSubresource.mipLevel = sv && (sv->set & 0x81) == 0x81 ? (uint32_t)sv->lvl0 : 0; b.srcSubresource.baseArrayLayer = sv && (sv->set & 0x82) == 0x82 && !vs->is3d ? (uint32_t)sv->lay0 : 0; b.srcSubresource.layerCount = 1;
-    b.dstSubresource.aspectMask = vd->aspect; b.dstSubresource.mipLevel = dv && (dv->set & 0x81) == 0x81 ? (uint32_t)dv->lvl0 : 0; b.dstSubresource.baseArrayLayer = dv && (dv->set & 0x82) == 0x82 && !vd->is3d ? (uint32_t)dv->lay0 : 0; b.dstSubresource.layerCount = 1;
+    b.srcSubresource.aspectMask = vs->aspect; b.srcSubresource.mipLevel = sv && VIEW_HAS_LEVELS(sv) ? (uint32_t)sv->lvl0 : 0; b.srcSubresource.baseArrayLayer = sv && VIEW_HAS_LAYERS(sv) && !vs->is3d ? (uint32_t)sv->lay0 : 0; b.srcSubresource.layerCount = 1;
+    b.dstSubresource.aspectMask = vd->aspect; b.dstSubresource.mipLevel = dv && VIEW_HAS_LEVELS(dv) ? (uint32_t)dv->lvl0 : 0; b.dstSubresource.baseArrayLayer = dv && VIEW_HAS_LAYERS(dv) && !vd->is3d ? (uint32_t)dv->lay0 : 0; b.dstSubresource.layerCount = 1;
     b.srcOffsets[0].x = sr[0]; b.srcOffsets[0].y = sr[1]; b.srcOffsets[1].x = sr[0] + sr[3]; b.srcOffsets[1].y = sr[1] + sr[4]; b.srcOffsets[1].z = 1;
     b.dstOffsets[0].x = dr[0]; b.dstOffsets[0].y = dr[1]; b.dstOffsets[1].x = dr[0] + dr[3]; b.dstOffsets[1].y = dr[1] + dr[4]; b.dstOffsets[1].z = 1;
     int rs_sw = sr[3], rs_sh = sr[4], rs_dw = dr[3], rs_dh = dr[4];
@@ -4583,8 +4587,9 @@ static void blit_tex(Tex *s, const View *sv, const int *sr, Tex *d, const View *
                        linear && vs->aspect == VK_IMAGE_ASPECT_COLOR_BIT ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
         static volatile LONG said;
         if (InterlockedIncrement(&said) <= 3)
-            printf("nvn_vk: copy within one texture (%dx%d, level %u layer %u -> level %u layer %u) through a scratch image\n", vs->w, vs->h,
-                   b.srcSubresource.mipLevel, b.srcSubresource.baseArrayLayer, b.dstSubresource.mipLevel, b.dstSubresource.baseArrayLayer);
+            printf("nvn_vk: copy within one texture (%dx%d, level %u layer %u -> level %u layer %u) through a scratch image; views set 0x%x/0x%x lvl0 %d/%d, rects %d,%d %dx%d -> %d,%d %dx%d, linear %d\n", vs->w, vs->h,
+                   b.srcSubresource.mipLevel, b.srcSubresource.baseArrayLayer, b.dstSubresource.mipLevel, b.dstSubresource.baseArrayLayer,
+                   sv ? sv->set : 0, dv ? dv->set : 0, sv ? sv->lvl0 : -1, dv ? dv->lvl0 : -1, sr[0], sr[1], sr[3], sr[4], dr[0], dr[1], dr[3], dr[4], linear);
         return;
     }
     if (vs->samples > 1 && vd->samples == 1 && vs->aspect == VK_IMAGE_ASPECT_COLOR_BIT && rs_sw == rs_dw && rs_sh == rs_dh) {

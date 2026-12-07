@@ -4839,7 +4839,7 @@ static void cmd_copy_tex_tex(Ctx *c) {                  /* (cmdbuf, src, srcView
     uint64_t sv = A2, sr = A3, dv = A5, dr = A6;
     Tex *s = hobj(A1, K_TEX), *d = hobj(A4, K_TEX);
     Cmd *m = rec(c, OP_COPY_TEX_TEX, 96);
-    m->a[0] = (uint64_t)(uintptr_t)s; m->a[3] = (uint64_t)(uintptr_t)d;
+    m->a[0] = (uint64_t)(uintptr_t)s; m->a[3] = (uint64_t)(uintptr_t)d; m->a[6] = A7;      /* the flags: bit 0 linear filter, bits 2 / 3 mirror x / y */
     memset(BLOB(m), 0, 96);
     if (sv) memcpy(BLOB(m), P(sv), sizeof(View));
     if (sr) memcpy(BLOB(m) + 24, P(sr), 24);

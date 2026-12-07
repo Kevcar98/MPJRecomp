@@ -68,6 +68,32 @@ static uint64_t guest_call(Ctx *c, uint64_t addr, uint64_t a0, uint64_t a1, uint
     memcpy(c->x, save, sizeof save);
     return r;
 }
+/* the address of a symbol of main by its h: key (main's own symbol table), 0 if none; for code not in gen/hle_keys.txt */
+static uint64_t main_sym_by_key(const char *key) {
+    MpjModule *m = mpj_module_named("main");
+    if (!m || !m->dyn_syms) return 0;
+    char k[24];
+    for (int i = 0; i < m->dyn_count; i++) {
+        if (!m->dyn_syms[i].defined || !m->dyn_syms[i].name || !m->dyn_syms[i].name[0]) continue;
+        mpj_name_key(m->dyn_syms[i].name, k);
+        if (!strcmp(k, key)) return m->im->base + m->dyn_syms[i].value;
+    }
+    return 0;
+}
+/* 1 if module m imports (needs from another module) the symbol with this h: key; cached per module load */
+static int module_imports_key(MpjModule *m, const char *key) {
+    static struct { MpjModule *m; uint64_t base; int yes; } cache[16]; static int nc;
+    for (int i = 0; i < nc; i++) if (cache[i].m == m && cache[i].base == m->im->base) return cache[i].yes;
+    int yes = 0; char k[24];
+    for (int i = 0; m->dyn_syms && i < m->dyn_count && !yes; i++) {
+        if (m->dyn_syms[i].defined || !m->dyn_syms[i].name || !m->dyn_syms[i].name[0]) continue;
+        mpj_name_key(m->dyn_syms[i].name, k);
+        if (!strcmp(k, key)) yes = 1;
+    }
+    int slot = nc < 16 ? nc++ : 0;
+    cache[slot].m = m; cache[slot].base = m->im->base; cache[slot].yes = yes;
+    return yes;
+}
 static uint64_t guest_call4(Ctx *c, uint64_t addr, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t x8) {
     void (*fn)(Ctx *) = mpj_lookup_fn(addr);
     if (!fn) { mpj_log("pia local: no lifted function at %llx", (unsigned long long)addr); return ~0ull; }
@@ -751,6 +777,28 @@ static int pia_local_guest(Ctx *c, const char *n) {
         c->x[0] = 2;
         return 1;
     }
+    if (!strcmp(n, "h:05cbb18be9dc84f7") && (pl_room_up || gu_join == 3) && !getenv("MPJ_PIA_LOCAL_NOKSMODE")) {
+        /* [mpj] to-fix 14: the race mode's arena games keep a list of online players in their net helper (the code from that
+         * helper's constructor, h:cd651a76f6ece310, up to the next class, h:a3aa1e229bce334c). Its fill takes the session's
+         * player count only in network mode 2 (NPLN), else 1: on this route (mode 0) only player 0 was online, each copy took
+         * the other's player as its own, and nobody wrote the games' shared state. So that code alone is told 2 as well. */
+        static uint64_t lo, hi; static int looked;
+        if (!looked) { looked = 1; lo = main_sym_by_key("h:cd651a76f6ece310"); hi = main_sym_by_key("h:a3aa1e229bce334c");
+                       if (!lo || !hi || hi <= lo) { mpj_log("pia local: arena games' net helper not found (%llx..%llx); mode left as is", (unsigned long long)lo, (unsigned long long)hi); lo = hi = 0; } }
+        if (lo && c->x[30] >= lo && c->x[30] < hi) {
+            static volatile LONG nsaid; if (InterlockedIncrement(&nsaid) <= 8) mpj_log("pia local: network-mode call answered 2 for the arena games' net helper (from +%llx)", (unsigned long long)(c->x[30] - lo));
+            c->x[0] = 2;
+            return 1;
+        }
+        /* the arena game modules check the mode themselves before each sync data write / read: a caller in a module that
+         * imports that helper's constructor (only those games do) is told 2 as well */
+        MpjModule *cm = mpj_module_at(c->x[30]);
+        if (cm && cm != mpj_module_named("main") && module_imports_key(cm, "h:cd651a76f6ece310")) {
+            static volatile LONG msaid; if (InterlockedIncrement(&msaid) <= 8) mpj_log("pia local: network-mode call answered 2 for an arena game module (%s)", cm->im->name);
+            c->x[0] = 2;
+            return 1;
+        }
+    }
     if (!strcmp(n, "h:95c7f49e8baf4e32") && gu_join == 3 && !getenv("MPJ_PIA_LOCAL_NOENTRY")) {
         /* a joined guest: bex's sync (f:22abf1afc614f9b0) takes +676 from the engine (f:9a8fe6f6dca281b8 -> Pia f:83974f7daff691ff) in
          * mode 0, which reports participation only when the session's two station ids at +184 / +200 are equal, i.e.
@@ -871,6 +919,43 @@ static const struct { const char *key, *role; int answer; } k_doc_fns[] = {
  * set-ups so far, n = the calls since the last one; the same on every copy that runs the same game. */
 static volatile LONG g_seed_round, g_seed_n;
 #define SYNC_KEY_MAX 32
+/* [mpj] to-fix 14 step 1: MPJ_SYNCLOG=1 -> run/sync.log: the mode's sync data writes / reads per (op, player, key):
+ * the first 8 of each with their bytes, then a summary every 2 s (counts, read hits / misses, last size). */
+typedef struct { char key[SYNC_KEY_MAX]; uint32_t player; int op; uint32_t n, hit, size, h; } SyncStat;
+static void synclog(int op, uint32_t player, const char *key, const uint8_t *data, size_t size, int ok, uint64_t lr) {
+    static SyncStat st[256]; static int ns; static double last;
+    static CRITICAL_SECTION cs; static volatile LONG init;
+    if (InterlockedCompareExchange(&init, 1, 0) == 0) { InitializeCriticalSection(&cs); InterlockedExchange(&init, 2); }
+    while (init != 2) Sleep(0);
+    EnterCriticalSection(&cs);
+    SyncStat *s = NULL;
+    for (int i = 0; i < ns; i++) if (st[i].op == op && st[i].player == player && !strcmp(st[i].key, key)) s = &st[i];
+    if (!s && ns < 256) { s = &st[ns++]; memset(s, 0, sizeof *s); s->op = op; s->player = player; snprintf(s->key, sizeof s->key, "%s", key); }
+    if (s) {
+        s->n++; s->hit += ok ? 1 : 0; s->size = (uint32_t)size;
+        /* step 5: also every change of the bytes (all of them, up to 256) and the caller, to follow the host's state
+         * writes and what the guest reads of them */
+        uint32_t h = 2166136261u ^ (uint32_t)ok;
+        for (size_t i = 0; i < size && ok && data; i++) h = (h ^ data[i]) * 16777619u;
+        if (s->n <= 8 || h != s->h) {
+            s->h = h;
+            char hex[3 * 256 + 1] = ""; size_t m = size < 256 ? size : 256;
+            for (size_t i = 0; i < m && ok && data; i++) snprintf(hex + 3 * i, 4, "%02x ", data[i]);
+            MpjModule *cm = mpj_module_at(lr);
+            mpj_log_to("sync.log", "%.2f s %s player %u \"%s\" size %u %s from %s+%llx %s", mpj_uptime(), op ? "get" : "set", player, key, (unsigned)size,
+                       ok ? "ok" : "MISS", cm ? cm->im->name : "?", (unsigned long long)(cm ? lr - cm->im->base : lr), hex);
+        }
+    }
+    double now = mpj_uptime();
+    if (now - last >= 2.0) {
+        last = now;
+        mpj_log_to("sync.log", "---- %.1f s summary", now);
+        for (int i = 0; i < ns; i++)
+            if (st[i].n) mpj_log_to("sync.log", "  %s player %u \"%s\": %u calls, %u ok, size %u", st[i].op ? "get" : "set", st[i].player, st[i].key, st[i].n, st[i].hit, st[i].size);
+        for (int i = 0; i < ns; i++) st[i].n = st[i].hit = 0;
+    }
+    LeaveCriticalSection(&cs);
+}
 static int doc_trace(Ctx *c, const char *n, void (*fn)(Ctx *)) {   /* 1 = handled (ran or answered) */
     int k = -1;
     for (int i = 0; i < (int)(sizeof k_doc_fns / sizeof *k_doc_fns); i++) if (!strcmp(n, k_doc_fns[i].key)) k = i;
@@ -899,6 +984,7 @@ static int doc_trace(Ctx *c, const char *n, void (*fn)(Ctx *)) {   /* 1 = handle
         uint32_t player; memcpy(&player, (const void *)(uintptr_t)x[0], 4);
         if (k == 11) { mpj_ldn_sync_set(player, skey, (const uint8_t *)(uintptr_t)x[2], (size_t)x[3]); c->x[0] = 1; }
         else c->x[0] = (uint64_t)mpj_ldn_sync_get(player, skey, (uint8_t *)(uintptr_t)x[2], (size_t)x[3]);
+        if (getenv("MPJ_SYNCLOG")) synclog(k == 12, player, skey, (const uint8_t *)(uintptr_t)x[2], (size_t)x[3], k == 11 || (c->x[0] & 1), lr);
         answered = 1;
     } else if (k == 14) ; else if (answered) c->x[0] = 0; else fn(c);
     if (k == 10 && getenv("MPJ_PIA_LOCAL")) mpj_ldn_sync_clear();     /* mode network end: the next round starts empty */
@@ -1108,7 +1194,110 @@ static void trace_call(Ctx *c) {
     }
 }
 
+/* [mpj] to-fix 14 step 3: MPJ_RANDLOG=1 -> run/rand.log: every call of the engine's shared random (range, integer and float)
+ * that reaches the host through an import (the game modules' calls): call number, caller (module + offset), arguments, result.
+ * Two copies that run the same game should log the same lines; the first line that differs is where they part. */
+static void rand_trace(Ctx *c) {
+    const char *nm = mpj_hostfn_current_name(), *n = nm;
+    char nk[24];
+    if (!(nm[0] && nm[1] == ':')) { mpj_name_key(nm, nk); n = nk; }
+    uint64_t a;
+    void (*fn)(Ctx *) = (mpj_hle_addr_of_label(nm, &a) || mpj_lookup_global(nm, &a)) ? mpj_lookup_fn(a) : NULL;
+    if (!fn) mpj_fatal(c, "rand trace: the lifted %s is missing", nm);
+    static int told[2];
+    if (getenv("MPJ_RANDLOG") && !told[n[2] == '5']) { told[n[2] == '5'] = 1; MpjModule *fm = mpj_module_at(a); mpj_log_to("rand.log", "%s at %s+%llx", n, fm ? fm->im->name : "?", (unsigned long long)(fm ? a - fm->im->base : a)); }
+    int isf = !strcmp(n, "h:5e5514583b06126b");
+    uint64_t lr = c->x[30], x0 = c->x[0], x1 = c->x[1], x2 = c->x[2];   /* which of x0..x2 hold the range is not pinned yet: log all three */
+    float f0 = c->v[0].f[0], f1 = c->v[1].f[0];
+    /* MPJ_RANDLOG=2 (local diagnostic): where the value comes from: this+8 -> +8 is the generator, its vtable slot 7
+     * the range call; the generator's first words before the call, for the first calls */
+    static volatile LONG dseq;
+    uint64_t g = 0, gw[8] = {0};
+    const char *rl = getenv("MPJ_RANDLOG");
+    if (rl && rl[0] == '2' && InterlockedIncrement(&dseq) <= 400) {
+        uint64_t i1 = 0;
+        if (mpj_mem_find(x0)) memcpy(&i1, (void *)(uintptr_t)(x0 + 8), 8);
+        if (i1 && mpj_mem_find(i1)) memcpy(&g, (void *)(uintptr_t)(i1 + 8), 8);
+        if (g && mpj_mem_find(g)) memcpy(gw, (void *)(uintptr_t)g, sizeof gw);
+    }
+    fn(c);
+    if (g && gw[0] && mpj_mem_find(gw[0])) {
+        uint64_t s7 = 0, w2[8];
+        memcpy(&s7, (void *)(uintptr_t)(gw[0] + 56), 8);
+        memcpy(w2, (void *)(uintptr_t)g, sizeof w2);
+        MpjModule *vm = mpj_module_at(s7);
+        mpj_log_to("rand.log", "gen %llx slot7 %s+%llx before %llx %llx %llx %llx %llx %llx %llx after %llx %llx %llx %llx %llx %llx %llx",
+                   (unsigned long long)g, vm ? vm->im->name : "?", (unsigned long long)(vm ? s7 - vm->im->base : s7),
+                   (unsigned long long)gw[1], (unsigned long long)gw[2], (unsigned long long)gw[3], (unsigned long long)gw[4], (unsigned long long)gw[5], (unsigned long long)gw[6], (unsigned long long)gw[7],
+                   (unsigned long long)w2[1], (unsigned long long)w2[2], (unsigned long long)w2[3], (unsigned long long)w2[4], (unsigned long long)w2[5], (unsigned long long)w2[6], (unsigned long long)w2[7]);
+    }
+    if (!getenv("MPJ_RANDLOG")) return;
+    static volatile LONG seq;
+    LONG s = InterlockedIncrement(&seq);
+    if (s > 200000) return;
+    MpjModule *m = mpj_module_at(lr);
+    uint64_t off = m ? lr - m->im->base : lr;
+    if (isf) mpj_log_to("rand.log", "%ld %.2f s %s+%llx F(%g, %g) -> %g", s, mpj_uptime(), m ? m->im->name : "?", (unsigned long long)off, f0, f1, c->v[0].f[0]);
+    else mpj_log_to("rand.log", "%ld %.2f s %s+%llx I(%u, %u, %u) -> %u", s, mpj_uptime(), m ? m->im->name : "?", (unsigned long long)off,
+                    (unsigned)x0, (unsigned)x1, (unsigned)x2, (unsigned)c->x[0]);
+}
+
+/* [mpj] to-fix 14 step 4: MPJ_DTLOG=1 -> run/dt.log: the engine's frame time as the game modules read it (calls through
+ * imports). Logs a line when the value changes (with how many calls returned the previous one) and the caller module, so two
+ * copies can be compared: a game that adds it up for its timers parts from the other copy when the frame times differ. */
+static void dt_trace(Ctx *c) {
+    const char *nm = mpj_hostfn_current_name();
+    uint64_t a;
+    void (*fn)(Ctx *) = (mpj_hle_addr_of_label(nm, &a) || mpj_lookup_global(nm, &a)) ? mpj_lookup_fn(a) : NULL;
+    if (!fn) mpj_fatal(c, "dt trace: the lifted %s is missing", nm);
+    static int told;
+    if (!told && getenv("MPJ_DTLOG")) { told = 1; MpjModule *fm = mpj_module_at(a); mpj_log_to("dt.log", "frame time function at %s+%llx", fm ? fm->im->name : "?", (unsigned long long)(fm ? a - fm->im->base : a)); }
+    uint64_t lr = c->x[30];
+    fn(c);
+    /* [mpj] to-fix 14: online (in a room, host or guest) the frame time the game modules read is handed out in whole
+     * 1/60 s frames. The console runs locked to the display, so there it is a whole number of frames; here it is measured
+     * and jitters (0.007-0.033 s seen), and the race mode's games, which run on each console's own clock and add it up
+     * for their timers, part between the PCs. Whole frames (at least one, at most four), the rest carried to the next
+     * frame so the total stays real time. The value is read many times a frame: a new frame is a new raw value.
+     * MPJ_DT_FIXED=1 turns it on offline too, MPJ_DT_REAL=1 turns it off. A zero (no frame object yet) stays zero. */
+    if (((pl_room_up || gu_join == 3) || getenv("MPJ_DT_FIXED")) && !getenv("MPJ_DT_REAL") && c->v[0].f[0] > 0.0f) {
+        static SRWLOCK dl = SRWLOCK_INIT;
+        static float raw_last = -1.0f;
+        static double carry;
+        static int frames = 1;
+        float raw = c->v[0].f[0];
+        AcquireSRWLockExclusive(&dl);
+        if (raw != raw_last) {
+            raw_last = raw;
+            double want = carry + raw * 60.0;
+            int n = (int)(want + 0.5);
+            if (n < 1) n = 1;
+            if (n > 4) n = 4;
+            carry = want - n;
+            if (carry > 2.0 || carry < -2.0) carry = 0;   /* a long stall (loading): do not catch up */
+            frames = n;
+        }
+        int fr = frames;
+        ReleaseSRWLockExclusive(&dl);
+        vzero(&c->v[0]);
+        c->v[0].f[0] = (float)fr / 60.0f;
+    }
+    if (!getenv("MPJ_DTLOG")) return;
+    static float last = -1.0f;
+    static long same, lines;
+    float v = c->v[0].f[0];
+    if (v == last) { same++; return; }
+    if (++lines > 100000) return;
+    MpjModule *m = mpj_module_at(lr);
+    mpj_log_to("dt.log", "%.2f s %s dt %.9g (previous %.9g x%ld)", mpj_uptime(), m ? m->im->name : "?", v, last, same);
+    last = v;
+    same = 0;
+}
+
 const HleEntry hle_nettrace_table[] = {
+    {"h:2afe5a64d4f22e4d", dt_trace},
+    {"h:1fc7297d85e372ac", rand_trace},
+    {"h:5e5514583b06126b", rand_trace},
     {"h:4481593944460ea4", trace_call},
     {"h:9a7cbf65a0e3d034", trace_call},
     {"h:4ca2049ddf16319d", trace_call},

@@ -23,7 +23,7 @@ static void put_uid(uint64_t a) {
     uint64_t u[2] = {uid[0], uid[1]};
     const char *e = getenv("MPJ_NET_INSTANCE");
     int inst = e ? atoi(e) : 0;
-    if (inst > 0) u[1] ^= (uint64_t)inst << 56;
+    if (inst > 0 && !getenv("MPJ_UID_SAME")) u[1] ^= (uint64_t)inst << 56;   /* MPJ_UID_SAME=1: test, every copy the same Uid (as two PCs) */
     put(a, u, 16);
 }
 static void put_handle(uint64_t a) { uint64_t h[3] = {1, 0, 0}; put(a, h, 24); }
